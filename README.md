@@ -62,21 +62,23 @@ it keeps.
 
 ### Models
 
-PTA ships no weights. Each model keeps its own license, and some are non-commercial or gated:
-read them before using PTA on paid work.
+PTA ships no weights, and **the models are not covered by PTA's GPL-3.0 license**. Each one keeps
+its own license, which applies to **you** when you download and run it: some are non-commercial,
+some are gated, and LTX has a revenue limit. Read them before using PTA on paid work (see also
+[License](#license)).
 
 | used for | model | where |
 |---|---|---|
 | finding people and objects | SAM 3.1 | [Comfy-Org/sam3.1](https://huggingface.co/Comfy-Org/sam3.1) (SAM License) |
 | tracking them | SAM 2.1 Hiera Large | [facebookresearch/sam2](https://github.com/facebookresearch/sam2) (Apache-2.0) |
 | people mask, people normals | Sapiens2 1b seg + normal | [facebook/sapiens2](https://huggingface.co/collections/facebook/sapiens2) (`sapiens2-seg-1b`, `sapiens2-normal-1b`, Sapiens2 License) |
-| set normals, camera | MoGe-3 ViT-G | [Comfy-Org/MoGe](https://huggingface.co/Comfy-Org/MoGe) (`moge_3_vitg_fp16`), from [microsoft/MoGe](https://github.com/microsoft/MoGe) |
+| set normals, camera | MoGe-3 ViT-G | [Comfy-Org/MoGe](https://huggingface.co/Comfy-Org/MoGe) (`moge_3_vitg_fp16`), from [microsoft/MoGe](https://github.com/microsoft/MoGe) (MIT) |
 | depth | Video Depth Anything, metric, Large | [depth-anything/Metric-Video-Depth-Anything-Large](https://huggingface.co/depth-anything/Metric-Video-Depth-Anything-Large) (CC-BY-NC-4.0, non-commercial) |
 | alpha: Selection | MatAnyone 2 | [pq-yang/MatAnyone2](https://github.com/pq-yang/MatAnyone2) (S-Lab License, non-commercial) |
-| alpha: Foreground | LTX-2.5 distilled int8, Gemma text encoder, VAE | [Lightricks/LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5) (gated) |
-| alpha: Foreground | LTX-2.5 IC-LoRA Alpha Gen | [Lightricks/LTX-2.5-22b-IC-LoRA-Alpha-Gen](https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Alpha-Gen) (gated) |
-| albedo | Cosmos DiffusionRenderer inverse 7B + tokenizer | [nvidia/Diffusion_Renderer_Inverse_Cosmos_7B](https://huggingface.co/nvidia/Diffusion_Renderer_Inverse_Cosmos_7B), [nvidia/Cosmos-1.0-Tokenizer-CV8x8x8](https://huggingface.co/nvidia/Cosmos-1.0-Tokenizer-CV8x8x8) (gated) |
-| albedo (lighter) | Marigold IID appearance | [prs-eth/marigold-iid-appearance-v1-1](https://huggingface.co/prs-eth/marigold-iid-appearance-v1-1) (downloaded on first use) |
+| alpha: Foreground | LTX-2.5 distilled int8, Gemma text encoder, VAE | [Lightricks/LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5) ([LTX-2.x Community License](https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x), free under $10M annual revenue, gated) |
+| alpha: Foreground | LTX-2.5 IC-LoRA Alpha Gen | [Lightricks/LTX-2.5-22b-IC-LoRA-Alpha-Gen](https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Alpha-Gen) (LTX-2.x Community License, gated) |
+| albedo | Cosmos DiffusionRenderer inverse 7B + tokenizer | [nvidia/Diffusion_Renderer_Inverse_Cosmos_7B](https://huggingface.co/nvidia/Diffusion_Renderer_Inverse_Cosmos_7B), [nvidia/Cosmos-1.0-Tokenizer-CV8x8x8](https://huggingface.co/nvidia/Cosmos-1.0-Tokenizer-CV8x8x8) (NVIDIA Open Model License, gated) |
+| albedo (lighter) | Marigold IID appearance | [prs-eth/marigold-iid-appearance-v1-1](https://huggingface.co/prs-eth/marigold-iid-appearance-v1-1) (CreativeML Open RAIL++-M, downloaded on first use) |
 
 ## Use
 
@@ -185,5 +187,13 @@ for the two-page idea. Test plates: [ActionVFX](https://www.actionvfx.com).
 
 ## License
 
-GPL-3.0 (see `LICENSE`), because the native Cosmos backend uses Materia (GPL-3.0). The models are
-not part of this repository and keep their own licenses.
+- **PTA code:** GPL-3.0 (see `LICENSE`), because the native Cosmos backend uses Materia (GPL-3.0).
+- **Models:** not part of this repository and **not** covered by the GPL. Each model has its own
+  license (listed in [Models](#models)), and it is **you**, the user, who must follow it when you
+  download and run that model, not PTA.
+- **LTX (Foreground alpha):** the LTX-2.5 weights and the Alpha Gen IC-LoRA are under the
+  [LTX-2.x Community License](https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x). It is free,
+  including for commercial work, if your company (with its affiliates) makes **less than $10M a
+  year**. Above that, you need a paid license from [Lightricks](https://ltx.io/model/licensing).
+- **Non-commercial models:** Video Depth Anything (CC-BY-NC-4.0) and MatAnyone 2 (S-Lab License)
+  do not allow commercial use. Check with their authors before using their output on paid work.
