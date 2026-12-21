@@ -117,6 +117,8 @@ Drop one frame of the plate on the viewer, or click it to browse (EXR, PNG, JPG�
 16-bit PNG frames numbered from 1001, in a `<name>_frames` folder next to it), its color space (sRGB, linear, ACEScg)
 and, if you want, the frame range. It loads in the background: you can start right away.
 
+![Start: drop a plate on the viewer; CPU, RAM, GPU and VRAM under the timeline](docs/ui_0_start.jpg)
+
 **Find** (SAM 3.1) finds what you type, in English, comma separated (for example `person`, or
 `person, car, house`), then SAM 2.1 tracks each one through the shot. Each one gets a number and a color.
 
@@ -150,7 +152,7 @@ Tick the passes, press **Generate**. Each step runs on the whole shot and is cac
 at once (the job runs in its own process). The viewer follows the step being computed; mouse
 wheel = zoom, F = fit, arrows = frames, Space = play.
 
-![AOVs page: the normals of the shot](docs/ui_4_aovs.jpg)
+![AOVs page: the normals of the shot, Camera and point cloud under Depth](docs/ui_4_aovs.jpg)
 
 On the Alpha view, **Over plate** shows the alpha in red over the plate, to check its edges.
 
@@ -173,14 +175,23 @@ the sizes each model takes (8n+1 frames for LTX, 4n+1 for DVD). After such a ren
 joins** draws how much each pass changes from frame to frame with the joins marked: a spike only on
 a join is a visible jump. **Clear cache** frees the disk once you have your EXRs.
 
+![Check the joins: LTX alpha in pieces, no jump on the joins (the peak is the actor moving)](docs/ui_8_seamcheck.png)
+
 **While it works.** The bar under the timeline shows CPU, RAM, GPU, VRAM and GPU temperature.
 Minimize the window during a render and it folds into a small card in the bottom right corner
 (step, progress, time left, VRAM); click it to bring the window back. Close the window and the render
 goes on, with an icon next to the clock and a notification when it is done.
 
-**Advanced settings** has every knob (crop margins, MoGe detail, LTX chunk size…), and a
+![A render: step, frames, time left, and the machine under the timeline](docs/ui_5_running.jpg)
+
+![Minimized during a render: the card in the corner](docs/ui_6_card.jpg)
+
+**Advanced settings** has every knob of the passes you picked (GPU memory, crop margins, MoGe
+detail…), with a line of help under the less obvious ones, and a
 **developer mode** that shows the inner steps in the viewer (Sapiens body parts, crops, MoGe vs
 Sapiens normals, blend mask, stabilization checks…).
+
+![Advanced settings: GPU memory first, then only the settings of the passes you picked](docs/ui_7_advanced.jpg)
 
 **Batch mode**, without the window (scripts, a farm; Find only, no clicks):
 `scripts\run_cli.bat --input "C:\shots\plate.####.exr" --colorspace acescg` (`--list-settings` prints every setting).

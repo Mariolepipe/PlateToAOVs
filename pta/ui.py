@@ -2255,7 +2255,7 @@ class Main(QtWidgets.QMainWindow):
             return ""
         sec = (now - self._eta_t0) / done * (t - d)
         if sec < 60:
-            return "<1 min left" if sec > 5 else ""
+            return "~1 min left" if sec > 5 else ""   # no "<": the status is rich text
         return "~%d min left" % round(sec / 60) if sec < 3600 else "~%.1f h left" % (sec / 3600)
 
     def _log(self, m):
