@@ -12,9 +12,10 @@ REPOS = {   # name in vendor/ -> (git url, a file that proves the clone is compl
     "depth_pro_2": ("https://github.com/apple-aiml-research/ml-depth-pro-2.git", "src/depth_pro_2/model.py"),
     "sam3": ("https://github.com/facebookresearch/sam3.git", "sam3/model_builder.py"),
     "DVD": ("https://github.com/EnVision-Research/DVD.git", "diffsynth/pipelines/wan_video_new_determine.py"),
-    # camera test (pta.camtest), not used by the app
-    "vggt_omega": ("https://github.com/facebookresearch/vggt-omega.git", "vggt_omega/models/vggt_omega.py"),
+    # Camera and point cloud (and the camera test, pta.camtest)
     "DA3": ("https://github.com/ByteDance-Seed/Depth-Anything-3.git", "src/depth_anything_3/api.py"),
+    # camera test only (pta.camtest), not used by the app
+    "vggt_omega": ("https://github.com/facebookresearch/vggt-omega.git", "vggt_omega/models/vggt_omega.py"),
 }
 # packages each one needs on top of install/requirements.txt (torch stays pinned by install/constraints.txt)
 PACKAGES = {

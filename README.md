@@ -82,9 +82,10 @@ some are gated, and LTX has a revenue limit. Read them before using PTA on paid 
 | albedo | Cosmos DiffusionRenderer inverse 7B + tokenizer | [nvidia/Diffusion_Renderer_Inverse_Cosmos_7B](https://huggingface.co/nvidia/Diffusion_Renderer_Inverse_Cosmos_7B), [nvidia/Cosmos-1.0-Tokenizer-CV8x8x8](https://huggingface.co/nvidia/Cosmos-1.0-Tokenizer-CV8x8x8) (NVIDIA Open Model License, gated) |
 | albedo (lighter) | Marigold IID appearance | [prs-eth/marigold-iid-appearance-v1-1](https://huggingface.co/prs-eth/marigold-iid-appearance-v1-1) (CreativeML Open RAIL++-M, downloaded on first use) |
 
-**Optional newer models (1.2).** The ones above stay the default. These are offered in the Models
-window, and you pick them in the app: Depth Pro 2 next to the depth pass, the tracker in Advanced
-settings. Each one downloads its own code into `vendor/` the first time.
+**Optional newer models (1.2, 1.3).** The ones above stay the default. These are offered in the
+Models window, and you pick them in the app: Depth Pro 2 or DVD next to the depth pass, Depth Anything 3
+with *Camera and point cloud* under it, the tracker in Advanced settings. Each one downloads its own
+code into `vendor/` the first time.
 
 | used for | model | where |
 |---|---|---|
@@ -259,4 +260,6 @@ for the two-page idea. Test plates: [ActionVFX](https://www.actionvfx.com).
   including for commercial work, if your company (with its affiliates) makes **less than $10M a
   year**. Above that, you need a paid license from [Lightricks](https://ltx.io/model/licensing).
 - **Non-commercial models:** Video Depth Anything (CC-BY-NC-4.0) and MatAnyone 2 (S-Lab License)
-  do not allow commercial use, nor do the optional Depth Pro 2 (Apple research license) and DVD (CC BY-NC 4.0). Check with their authors before using their output on paid work.
+  do not allow commercial use, nor do the optional Depth Pro 2 (Apple research license), DVD (CC BY-NC 4.0)
+  and Depth Anything 3 (CC BY-NC 4.0, the camera and point cloud). Check with their authors before
+  using their output on paid work.
