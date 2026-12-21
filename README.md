@@ -8,7 +8,8 @@ every frame comes out as one multi-layer EXR with
 | layer | what | made with |
 |---|---|---|
 | `N` | camera-space normals | Sapiens2 on people, MoGe-3 on the set, flicker removed with RAFT |
-| `depth.Z`, `P` | metric depth and position | Video Depth Anything (metric), whole shot at once |
+| `depth.Z`, `P` | metric depth and position (camera space) | Video Depth Anything (metric), or Depth Pro 2 / DVD |
+| `Pworld` + `<name>_camera.nk` + `.ply` | world position, a layout camera for Nuke, a point cloud | Depth Anything 3 (optional, 1.3) |
 | `A`, `alpha_<n>.A` | alpha of what you selected, and one per number | MatAnyone 2, or LTX-2.5 Alpha Gen |
 | `albedo` | base color | Cosmos DiffusionRenderer (NVIDIA), or Marigold |
 | `people.id` | 0 = nobody, then one number per person or object | SAM 3.1 + SAM 2.1 |
@@ -30,7 +31,8 @@ it keeps.
 
 ## Requirements
 
-- Windows 10 / 11, an NVIDIA GPU with **24 GB** of VRAM (less may work with lighter settings), a recent driver
+- Windows 10 / 11, an NVIDIA GPU with **24 GB** of VRAM, a recent driver. Smaller cards: pick 16, 12
+  or 8 GB in *Advanced settings > GPU memory* (long shots then go through in smaller pieces)
 - [git](https://git-scm.com), and [uv](https://docs.astral.sh/uv/) or Python 3.13
 - ~50 GB of disk for the models (~80 GB with Cosmos); the ones you already have in ComfyUI are reused
 - room for the cache next to your plate: ~50 MB per 2K frame (a few GB per shot)
@@ -44,10 +46,10 @@ it keeps.
      **or** downloads ComfyUI `v0.39.2` into `vendor/ComfyUI` if you have none;
    - downloads the official code of Sapiens2, Video Depth Anything, SAM 2.1, MatAnyone 2 and
      Materia into `vendor/`;
-   - writes what it found to `config.json` (edit it to add model folders) and puts a
-     **PlateToAOVs** shortcut on your Desktop (`make_shortcut.bat` makes it again).
-3. Start the app with the shortcut or **`run.bat`** (`run_debug.bat` opens it with a console, to see
-   everything it prints). The **Models** window lists what each pass needs, shows what is already on
+   - writes what it found to `config.json` (edit it to add model folders; `install/config.example.json`
+     shows the format) and puts a **PlateToAOVs** shortcut on your Desktop and in the folder;
+   - checks the install at the end (GPU, EXR reading, interface).
+3. Start the app with the **PlateToAOVs** shortcut. The **Models** window lists what each pass needs, shows what is already on
    your PC and downloads the rest with one click. It opens at start-up when something is missing,
    and from *Models* at the bottom right of the app.
 
@@ -80,13 +82,39 @@ some are gated, and LTX has a revenue limit. Read them before using PTA on paid 
 | albedo | Cosmos DiffusionRenderer inverse 7B + tokenizer | [nvidia/Diffusion_Renderer_Inverse_Cosmos_7B](https://huggingface.co/nvidia/Diffusion_Renderer_Inverse_Cosmos_7B), [nvidia/Cosmos-1.0-Tokenizer-CV8x8x8](https://huggingface.co/nvidia/Cosmos-1.0-Tokenizer-CV8x8x8) (NVIDIA Open Model License, gated) |
 | albedo (lighter) | Marigold IID appearance | [prs-eth/marigold-iid-appearance-v1-1](https://huggingface.co/prs-eth/marigold-iid-appearance-v1-1) (CreativeML Open RAIL++-M, downloaded on first use) |
 
+**Optional newer models (1.2).** The ones above stay the default. These are offered in the Models
+window, and you pick them in the app: Depth Pro 2 next to the depth pass, the tracker in Advanced
+settings. Each one downloads its own code into `vendor/` the first time.
+
+| used for | model | where |
+|---|---|---|
+| depth | Depth Pro 2 (Apple), S / B / L / H+ | [apple/DepthPro2](https://huggingface.co/apple/DepthPro2), weights from Apple's site (Apple research license, non-commercial) |
+| depth | DVD 1.1 (Wan 2.1 1.3B as a depth model), relative, brought to MoGe's metres | [FayeHongfeiZhang/DVD](https://huggingface.co/FayeHongfeiZhang/DVD) (CC BY-NC 4.0, non-commercial) + [Wan-AI/Wan2.1-T2V-1.3B](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B) (Apache-2.0) |
+| following people (instead of SAM 2.1) | SAM 3.1 multiplex tracker, experimental | [facebook/sam3.1](https://huggingface.co/facebook/sam3.1) (SAM License, gated). Falls back to SAM 2.1 if it cannot load |
+| camera, world P, point cloud (1.3) | Depth Anything 3, nested giant-large 1.1, ray pose | [depth-anything/DA3NESTED-GIANT-LARGE-1.1](https://huggingface.co/depth-anything/DA3NESTED-GIANT-LARGE-1.1), code [ByteDance-Seed/Depth-Anything-3](https://github.com/ByteDance-Seed/Depth-Anything-3) (CC BY-NC 4.0 weights, non-commercial) |
+
+### What is in the folder
+
+| | |
+|---|---|
+| `setup.bat` | installs everything, then makes the **PlateToAOVs** shortcut: the only file you need |
+| `pta/` | the app |
+| `scripts/` | `run.bat` (same as the shortcut), `run_debug.bat` (with a console, to see everything it prints), `run_cli.bat` (batch mode), `make_shortcut.bat` (the shortcut again), `seamcheck.bat`, `camtest.bat` |
+| `install/` | library lists (`requirements.lock.txt` = the tested versions) and an example `config.json` |
+| `cosmos/` | plan B for Cosmos: NVIDIA's own code in WSL |
+| `docs/`, `tests/` | pictures of this page, tests with fake models |
+
+Written by `setup.bat` and not in git: `.venv/` (the app's Python), `vendor/` (the models' code),
+`config.json`, the shortcut.
+
 ## Use
 
 The app has two pages, like [Sammie-Roto](https://github.com/Zarxrax/Sammie-Roto).
 
 ### 1 · Segmentation
 
-Choose one frame of the plate (EXR, PNG, JPG… or a folder), its color space (sRGB, linear, ACEScg)
+Drop one frame of the plate on the viewer, or click it to browse (EXR, PNG, JPG… or a folder), or a video (.mov, .mp4, .mxf…: turned once into
+16-bit PNG frames numbered from 1001, in a `<name>_frames` folder next to it), its color space (sRGB, linear, ACEScg)
 and, if you want, the frame range. It loads in the background: you can start right away.
 
 **Find** (SAM 3.1) finds what you type, in English, comma separated (for example `person`, or
@@ -128,15 +156,34 @@ On the Alpha view, **Over plate** shows the alpha in red over the plate, to chec
 
 ![Alpha over the plate](docs/ui_5_alpha_over.jpg)
 
-**Output**: `<output>/<name>_aovs.<frame>.exr`, with the plate's frame numbers, half float by default.
-In Nuke: a Read with *raw data* ticked, then Shuffle the layers.
+**Output**: `<output>/<name>_aovs.<frame>.exr`, with the plate's frame numbers and padding, half float
+by default (depth and P stay full float). Next to it, **`<name>_aovs.nk`**: open it in Nuke (or drag it
+into your script) for a backdrop with the Read (*raw data*) and one named Shuffle per pass.
+
+**Camera and point cloud** (under Depth): Depth Anything 3 finds the camera of the shot. You get
+`<name>_camera.nk` (an animated Camera3, also in the script above), a `Pworld` layer (world position:
+a still point keeps its value in every frame) and `<name>_points.ply` (Houdini, Blender). It is a
+layout camera, about 0.5° from a real solve on our tests, not a final track. Without it, the field of
+view for P is found once for the whole shot (MoGe, or Depth Pro 2's own focal), or typed in.
+
+**Long shots and smaller GPUs.** The models that see several frames at once (LTX alpha, DVD and
+Depth Pro 2 depth, Cosmos albedo) go through the shot in pieces that share frames and are
+cross-faded. *Advanced settings > GPU memory* (24 / 16 / 12 / 8 GB) sets every piece size at once, at
+the sizes each model takes (8n+1 frames for LTX, 4n+1 for DVD). After such a render, **Check the
+joins** draws how much each pass changes from frame to frame with the joins marked: a spike only on
+a join is a visible jump. **Clear cache** frees the disk once you have your EXRs.
+
+**While it works.** The bar under the timeline shows CPU, RAM, GPU, VRAM and GPU temperature.
+Minimize the window during a render and it folds into a small card in the bottom right corner
+(step, progress, time left, VRAM); click it to bring the window back. Close the window and the render
+goes on, with an icon next to the clock and a notification when it is done.
 
 **Advanced settings** has every knob (crop margins, MoGe detail, LTX chunk size…), and a
 **developer mode** that shows the inner steps in the viewer (Sapiens body parts, crops, MoGe vs
 Sapiens normals, blend mask, stabilization checks…).
 
 **Batch mode**, without the window (scripts, a farm; Find only, no clicks):
-`run_cli.bat --input "C:\shots\plate.####.exr" --colorspace acescg` (`--list-settings` prints every setting).
+`scripts\run_cli.bat --input "C:\shots\plate.####.exr" --colorspace acescg` (`--list-settings` prints every setting).
 Double-clicked, it asks for the plate.
 
 ## How it works
@@ -147,13 +194,14 @@ Double-clicked, it asks for the plate.
 | people | SAM 3.1 → SAM 2.1 | one number per person or object through the whole shot, checked by you |
 | seg | Sapiens2 seg | people and head pixels |
 | crops | Sapiens2 normal | normals on one crop per person and per head, at native resolution, blended back |
-| moge | MoGe-3 | normals of the set, depth, camera (fixed FOV) |
+| moge | MoGe-3 | normals of the set; for depth only when needed (DVD's metres, the field of view of VDA) |
 | merge | | Sapiens inside the people, MoGe elsewhere, axis signs matched once for the shot |
 | stabilize | RAFT | optical-flow compensated temporal average, with anti-ghosting |
-| depth | Video Depth Anything metric | stable metric depth, whole shot at once |
+| depth | Video Depth Anything metric / Depth Pro 2 / DVD | stable metric depth |
+| camera | Depth Anything 3 | camera of the shot (optional): long shots through keyframes, the frames between interpolated |
 | alpha | MatAnyone 2 / LTX-2.5 Alpha Gen | Selection: MatAnyone 2 follows each number from its SAM mask. Foreground: LTX on the whole frame. Or Sapiens2 matting / segmentation |
 | albedo | Cosmos DiffusionRenderer | a video model (57 frames at a time), so it is stable; or Marigold |
-| write | | multi-layer EXR + FOV / focal length metadata |
+| write | | multi-layer EXR (several frames at once), FOV metadata, the Nuke script, camera and point cloud |
 
 **Cosmos on Windows.** NVIDIA's code needs Linux. PTA uses [Materia](https://github.com/NicholaiVogel/comfyui-materia)
 (Biohazard VFX), a pure-PyTorch port that runs natively. Plan B: the official NVIDIA code in WSL
@@ -166,12 +214,16 @@ only moves once per 57-frame chunk: it is working, not stuck. The Foreground mod
 
 ## Develop
 
+- `python -m pta.selfcheck` checks an install (GPU, EXR reading, interface); `setup.bat` runs it last.
+- `python -m pta.seamcheck <aovs folder>` is the *Check the joins* graph, from the command line.
+- `scripts\camtest.bat` compares the camera of a video model (Depth Anything 3, VGGT-Omega, or ViPE
+  results) with a Nuke CameraTracker solve: report, curves, camera `.nk`, P EXRs and point cloud.
 - `tests/` runs the whole pipeline and the UI with fake models (no weights, CPU):
   `python tests/test_fake_pipeline.py`, `tests/test_people.py`, `tests/test_ui_runner.py`, `tests/test_ui_people.py`.
 - Add a pass: a model adapter in `pta/models/`, a `step_<name>` in `pta/pipeline.py` with its line in
   `STEPS` (the settings and upstream steps it depends on), its layers in `step_write`.
 - Test a first install on your own PC: `set PTA_FRESH_TEST=1` (and `HF_HOME` to an empty folder)
-  before `setup.bat` / `run.bat`: your ComfyUI and models are not detected, and the app starts with
+  before `setup.bat` / `scripts\run.bat`: your ComfyUI and models are not detected, and the app starts with
   fresh settings.
   `PTA_MODEL_DIRS` (`;` separated) replaces the model folders of `config.json`, e.g. an empty folder to
   test the Models window and the Hugging Face token.
@@ -181,7 +233,7 @@ only moves once per 57-frame chunk: it is working, not stuck. The Foreground mod
 Built by [Mario Falco](https://github.com/Mariolepipe), with [Claude](https://claude.ai).
 Thanks to the authors of SAM 2 and SAM 3 (Meta), Sapiens2 (Meta), MoGe (Microsoft), Video Depth
 Anything (ByteDance), MatAnyone 2 (NTU S-Lab), LTX-2.5 (Lightricks), Cosmos DiffusionRenderer (NVIDIA),
-Marigold (ETH Zürich), RAFT (Princeton), [ComfyUI](https://github.com/Comfy-Org/ComfyUI),
+Marigold (ETH Zürich), RAFT (Princeton), Depth Pro 2 (Apple), DVD, Depth Anything 3 (ByteDance), [ComfyUI](https://github.com/Comfy-Org/ComfyUI),
 [Materia](https://github.com/NicholaiVogel/comfyui-materia), and [Sammie-Roto](https://github.com/Zarxrax/Sammie-Roto)
 for the two-page idea. Test plates: [ActionVFX](https://www.actionvfx.com).
 
@@ -196,4 +248,4 @@ for the two-page idea. Test plates: [ActionVFX](https://www.actionvfx.com).
   including for commercial work, if your company (with its affiliates) makes **less than $10M a
   year**. Above that, you need a paid license from [Lightricks](https://ltx.io/model/licensing).
 - **Non-commercial models:** Video Depth Anything (CC-BY-NC-4.0) and MatAnyone 2 (S-Lab License)
-  do not allow commercial use. Check with their authors before using their output on paid work.
+  do not allow commercial use, nor do the optional Depth Pro 2 (Apple research license) and DVD (CC BY-NC 4.0). Check with their authors before using their output on paid work.

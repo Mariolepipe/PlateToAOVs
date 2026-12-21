@@ -18,6 +18,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .config import Settings, APP_DIR as _APP
 from . import pipeline as P
+from . import __version__
 
 APP_DIR = str(_APP)
 
@@ -35,6 +36,9 @@ QMainWindow, QDialog { background: #1c1c1e; }
 QToolTip { background: #2c2c2e; color: #ececec; border: 1px solid #3a3a3c; padding: 4px 6px; }
 QWidget#side { background: #232325; border-left: 1px solid #2f2f31; }
 QLabel#h1 { font-size: 20px; font-weight: 600; }
+QLabel#version { font-size: 11px; color: #636366; padding-top: 6px; }
+QLabel#help { font-size: 11px; color: #8e8e93; }
+QPushButton#link:disabled { color: #48484a; }
 QLabel#h2 { font-size: 12px; font-weight: 600; color: #8e8e93; }
 QLabel#muted { color: #8e8e93; }
 QLabel#plate { font-size: 15px; font-weight: 600; }
@@ -98,8 +102,8 @@ DEV_MAIN_VIEWS = {"boxes"}
 DEV_FIELDS = {"cosmos_face_crops", "cosmos_face_size", "cosmos_face_edge", "comparison_layers"}
 
 # plain-words status for each step
-STEP_TEXT = {"plate": "Reading the plate", "people": "Finding and numbering people", "seg": "Body parts", "crops": "Normals on people",
-             "moge": "Normals and camera of the scene", "depth": "Depth", "alpha": "Alpha",
+STEP_TEXT = {"camera": "Camera (Depth Anything 3)", "plate": "Reading the plate", "people": "Finding and numbering people", "seg": "Body parts", "crops": "Normals on people",
+             "moge": "Normals and camera of the scene", "moge_cam": "Camera of the scene (MoGe)", "depth": "Depth", "alpha": "Alpha",
              "albedo": "Albedo", "merge": "Combining normals", "stabilize": "Removing flicker",
              "write": "Writing EXRs"}
 STEP_VIEW = {"plate": "plate", "people": "people", "seg": "seg", "crops": "boxes", "moge": "moge", "depth": "depth",
@@ -126,6 +130,17 @@ def _icon(kind, color="#ececec", size=36):
         p.drawPath(path)
         p.end()
         return QtGui.QIcon(pm)
+    if kind == "gear":                      # sliders: three lines with a knob each
+        pen = QtGui.QPen(QtGui.QColor(color), s * 0.07, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(QtCore.Qt.NoBrush)
+        for y, k in ((0.28, 0.62), (0.5, 0.36), (0.72, 0.56)):
+            p.drawLine(QtCore.QPointF(s * 0.18, s * y), QtCore.QPointF(s * 0.82, s * y))
+            p.setBrush(QtGui.QColor("#3a3a3c"))
+            p.drawEllipse(QtCore.QPointF(s * k, s * y), s * 0.09, s * 0.09)
+            p.setBrush(QtCore.Qt.NoBrush)
+        p.end()
+        return QtGui.QIcon(pm)
     p.setPen(QtCore.Qt.NoPen)                # pause: two rounded bars
     w = s * 0.12
     p.drawRoundedRect(QtCore.QRectF(s * 0.32, s * 0.29, w, s * 0.42), w * 0.35, w * 0.35)
@@ -150,9 +165,37 @@ class Viewer(QtWidgets.QGraphicsView):
         self.setFrameShape(QtWidgets.QFrame.NoFrame)
         self._fit = True
         self.msg = ""
+        self.drop_zone = False                         # empty viewer: a zone to drop a plate on, or click
+        self._drag_over = False
         self.click_mode = False
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
 
     clicked = QtCore.Signal(float, float, int)        # image x, y (fraction of the width / height), 1 left 2 right
+    dropped = QtCore.Signal(str)                      # a file dropped on the viewer
+    browse = QtCore.Signal()                          # click on the empty drop zone
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+            self._drag_over = True
+            self.viewport().update()
+
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dragLeaveEvent(self, e):
+        self._drag_over = False
+        self.viewport().update()
+
+    def dropEvent(self, e):
+        self._drag_over = False
+        self.viewport().update()
+        urls = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if urls:
+            e.acceptProposedAction()
+            self.dropped.emit(urls[0])
 
     def set_click_mode(self, on):
         self.click_mode = bool(on)
@@ -160,6 +203,8 @@ class Viewer(QtWidgets.QGraphicsView):
         self.viewport().setCursor(QtCore.Qt.CrossCursor if on else QtCore.Qt.ArrowCursor)
 
     def mousePressEvent(self, e):
+        if self.drop_zone and self.item.pixmap().isNull() and e.button() == QtCore.Qt.LeftButton:
+            return self.browse.emit()
         if self.click_mode and not self.item.pixmap().isNull() and e.button() in (QtCore.Qt.LeftButton, QtCore.Qt.RightButton):
             p = self.mapToScene(e.position().toPoint())
             pm = self.item.pixmap()
@@ -206,6 +251,8 @@ class Viewer(QtWidgets.QGraphicsView):
             self.fit()
 
     def drawForeground(self, painter, rect):
+        if self.drop_zone and self.item.pixmap().isNull():
+            return self._draw_drop_zone(painter)
         if not self.msg:
             return
         painter.save()
@@ -216,6 +263,350 @@ class Viewer(QtWidgets.QGraphicsView):
         painter.setFont(f)
         painter.drawText(self.viewport().rect(), QtCore.Qt.AlignCenter, self.msg)
         painter.restore()
+
+
+    def _draw_drop_zone(self, painter):
+        painter.save()
+        painter.resetTransform()
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        vr = QtCore.QRectF(self.viewport().rect())
+        w, h = min(520.0, vr.width() - 80), min(260.0, vr.height() - 80)
+        box = QtCore.QRectF(vr.center().x() - w / 2, vr.center().y() - h / 2, w, h)
+        hot = self._drag_over
+        painter.setBrush(QtGui.QColor(10, 132, 255, 28) if hot else QtGui.QColor("#18181a"))
+        pen = QtGui.QPen(QtGui.QColor(ACCENT if hot else "#3a3a3c"), 1.5, QtCore.Qt.DashLine)
+        pen.setDashPattern([6, 5])
+        painter.setPen(pen)
+        painter.drawRoundedRect(box, 14, 14)
+        c = box.center()                                  # an arrow into a tray
+        painter.setPen(QtGui.QPen(QtGui.QColor(ACCENT if hot else "#8e8e93"), 2.2, QtCore.Qt.SolidLine,
+                                  QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+        painter.setBrush(QtCore.Qt.NoBrush)
+        top = c.y() - 62
+        painter.drawLine(QtCore.QPointF(c.x(), top), QtCore.QPointF(c.x(), top + 30))
+        painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(c.x() - 11, top + 19), QtCore.QPointF(c.x(), top + 30),
+                                              QtCore.QPointF(c.x() + 11, top + 19)]))
+        painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(c.x() - 24, top + 26), QtCore.QPointF(c.x() - 24, top + 40),
+                                              QtCore.QPointF(c.x() + 24, top + 40), QtCore.QPointF(c.x() + 24, top + 26)]))
+        f = painter.font()
+        f.setPixelSize(17)
+        f.setWeight(QtGui.QFont.DemiBold)
+        painter.setFont(f)
+        painter.setPen(QtGui.QColor("#ececec"))
+        painter.drawText(QtCore.QRectF(box.left(), c.y() - 4, box.width(), 26), QtCore.Qt.AlignCenter,
+                         "Drop a plate here")
+        f.setPixelSize(13)
+        f.setWeight(QtGui.QFont.Normal)
+        painter.setFont(f)
+        painter.setPen(QtGui.QColor("#8e8e93"))
+        painter.drawText(QtCore.QRectF(box.left(), c.y() + 26, box.width(), 20), QtCore.Qt.AlignCenter,
+                         "one frame of an image sequence, or a video")
+        painter.setPen(QtGui.QColor(ACCENT))
+        painter.drawText(QtCore.QRectF(box.left(), c.y() + 56, box.width(), 20), QtCore.Qt.AlignCenter,
+                         "or click to browse")
+        painter.restore()
+
+
+# ------------------------------------------------------------------------------- resource bar
+class _MonitorThread(QtCore.QThread):
+    """reads CPU / RAM / GPU / VRAM once a second, away from the interface (nvidia-smi can take 100 ms)"""
+    values = QtCore.Signal(dict)
+
+    def run(self):
+        from . import monitor
+        while not self.isInterruptionRequested():
+            try:
+                self.values.emit(monitor.read())
+            except Exception:
+                pass
+            for _ in range(10):
+                if self.isInterruptionRequested():
+                    return
+                self.msleep(100)
+
+
+class ResourceBar(QtWidgets.QWidget):
+    """CPU 12%  RAM 34 / 128 GB  GPU 98%  VRAM 18.2 / 24 GB  71 C, each with a small gauge"""
+
+    WIDEST = {"CPU": "100%", "GPU": "100%", "RAM": "888 / 888 GB", "VRAM": "88.8 / 88 GB", "": "188\u00b0C"}
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(20)
+        self.v = {}
+        self.setToolTip("CPU, memory, GPU and video memory of this PC (all programs), and the GPU temperature")
+
+    def set_values(self, v):
+        self.v = v
+        self.update()
+
+    def _items(self):
+        v, out = self.v, []
+        # (label, fill 0-1 or None for no gauge, text, warns when nearly full: memory and heat, not load)
+        if v.get("cpu") is not None:
+            out.append(("CPU", v["cpu"] / 100, "%d%%" % v["cpu"], False))
+        if v.get("ram"):
+            u, t = v["ram"]
+            out.append(("RAM", u / t, "%.0f / %.0f GB" % (u, t), True))
+        if v.get("gpu") is not None:
+            out.append(("GPU", v["gpu"] / 100, "%d%%" % v["gpu"], False))
+        if v.get("vram"):
+            u, t = v["vram"]
+            out.append(("VRAM", u / t, "%.1f / %.0f GB" % (u, t), True))
+        if v.get("temp") is not None:
+            hot = "#ff453a" if v["temp"] >= 87 else "#ff9f0a" if v["temp"] >= 80 else None
+            out.append(("", None, "%d\u00b0C" % v["temp"], hot))
+        return out
+
+    def paintEvent(self, e):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        f = p.font()
+        f.setPixelSize(11)
+        p.setFont(f)
+        fm = p.fontMetrics()
+        x, h = 0, self.height()
+        for label, frac, text, warn in self._items():
+            if label:
+                p.setPen(QtGui.QColor("#8e8e93"))
+                p.drawText(x, 0, 60, h, QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft, label)
+                x += fm.horizontalAdvance(label) + 6
+            # every value has a fixed slot (its widest text): 9% -> 10% does not push the others
+            slot = fm.horizontalAdvance(self.WIDEST.get(label, text)) + 4
+            if frac is None:                      # temperature: the number only
+                p.setPen(QtGui.QColor(warn or "#c7c7cc"))
+                p.drawText(x, 0, slot, h, QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft, text)
+                x += slot + 18
+                continue
+            w = 46
+            r = QtCore.QRectF(x, h / 2 - 2.5, w, 5)
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(QtGui.QColor("#2c2c2e"))
+            p.drawRoundedRect(r, 2.5, 2.5)
+            frac = min(1.0, max(0.0, frac))
+            col = ("#ff453a" if frac > 0.95 else "#ff9f0a" if frac > 0.85 else ACCENT) if warn else ACCENT
+            p.setBrush(QtGui.QColor(col))
+            if frac > 0:
+                p.drawRoundedRect(QtCore.QRectF(x, h / 2 - 2.5, max(5.0, w * frac), 5), 2.5, 2.5)
+            x += w + 6
+            p.setPen(QtGui.QColor("#c7c7cc"))
+            p.drawText(x, 0, slot, h, QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft, text)
+            x += slot + 18
+        p.end()
+
+
+# ------------------------------------------------------------------------------- mini window
+class MiniCard(QtWidgets.QWidget):
+    """the app folded into a small card in the bottom right corner while it works (minimize during a
+    run): step, progress, time left, video memory. A click brings the window back."""
+    clicked = QtCore.Signal()
+
+    W, H = 320, 96
+
+    def __init__(self):
+        super().__init__(None, QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint)
+        self.setAttribute(QtCore.Qt.WA_TranslucentBackground)
+        self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating)
+        self.setFixedSize(self.W, self.H)
+        self.setCursor(QtCore.Qt.PointingHandCursor)
+        self.setToolTip("Click to open PlateToAOVs")
+        self.title, self.step, self.detail, self.frac, self.vram = "PlateToAOVs", "", "", 0.0, None
+        self.icon = QtGui.QIcon(os.path.join(ASSETS, "pta_icon.png")).pixmap(36, 36)
+
+    def corner(self):
+        """the card's place: bottom right of the screen's work area (above the taskbar)"""
+        scr = QtGui.QGuiApplication.primaryScreen().availableGeometry()
+        return QtCore.QRect(scr.right() - self.W - 16, scr.bottom() - self.H - 16, self.W, self.H)
+
+    def set_info(self, title, step, detail, frac, vram):
+        self.title, self.step, self.detail, self.frac, self.vram = title, step, detail, frac, vram
+        self.update()
+
+    def mousePressEvent(self, e):
+        if e.button() == QtCore.Qt.LeftButton:
+            self.clicked.emit()
+
+    def paintEvent(self, e):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        p.setPen(QtGui.QPen(QtGui.QColor("#3a3a3c"), 1))
+        p.setBrush(QtGui.QColor(35, 35, 37, 245))
+        p.drawRoundedRect(r, 14, 14)
+        p.drawPixmap(14, 14, self.icon)
+        f = p.font()
+        f.setPixelSize(13)
+        f.setWeight(QtGui.QFont.DemiBold)
+        p.setFont(f)
+        p.setPen(QtGui.QColor("#ececec"))
+        fm = p.fontMetrics()
+        p.drawText(60, 12, self.W - 74, 20, QtCore.Qt.AlignVCenter, fm.elidedText(self.title, QtCore.Qt.ElideRight, self.W - 74))
+        f.setWeight(QtGui.QFont.Normal)
+        f.setPixelSize(12)
+        p.setFont(f)
+        fm = p.fontMetrics()
+        p.setPen(QtGui.QColor("#c7c7cc"))
+        p.drawText(60, 32, self.W - 74, 18, QtCore.Qt.AlignVCenter,
+                   fm.elidedText(self.step, QtCore.Qt.ElideRight, self.W - 74 - (120 if self.vram else 0)))
+        bar = QtCore.QRectF(60, 58, self.W - 74, 5)            # progress of the step
+        p.setPen(QtCore.Qt.NoPen)
+        p.setBrush(QtGui.QColor("#3a3a3c"))
+        p.drawRoundedRect(bar, 2.5, 2.5)
+        if self.frac > 0:
+            p.setBrush(QtGui.QColor(ACCENT))
+            p.drawRoundedRect(QtCore.QRectF(bar.x(), bar.y(), max(5.0, bar.width() * min(1.0, self.frac)), 5), 2.5, 2.5)
+        p.setPen(QtGui.QColor("#8e8e93"))
+        f.setPixelSize(11)
+        p.setFont(f)
+        p.drawText(60, 68, self.W - 74, 18, QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft, self.detail)
+        if self.vram:                             # on the step's line, right side
+            u, t = self.vram
+            col = "#ff453a" if u / t > 0.95 else "#ff9f0a" if u / t > 0.85 else "#8e8e93"
+            p.setPen(QtGui.QColor(col))
+            p.drawText(60, 32, self.W - 74, 18, QtCore.Qt.AlignVCenter | QtCore.Qt.AlignRight, "VRAM %.1f / %.0f GB" % (u, t))
+        p.end()
+
+
+class _Fly(QtWidgets.QWidget):
+    """a picture of the window that flies to / from the card (scale + move + fade): the minimize animation"""
+
+    def __init__(self, pixmap):
+        super().__init__(None, QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint)
+        self.setAttribute(QtCore.Qt.WA_TranslucentBackground)
+        self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating)
+        self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        self.pm = pixmap
+        self.radius = 0.0
+
+    def paintEvent(self, e):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
+        path = QtGui.QPainterPath()
+        path.addRoundedRect(QtCore.QRectF(self.rect()), self.radius, self.radius)
+        p.setClipPath(path)
+        p.drawPixmap(self.rect(), self.pm)
+        p.end()
+
+
+def _smooth(x):
+    x = min(1.0, max(0.0, x))
+    return x * x * (3 - 2 * x)
+
+
+class Genie(QtWidgets.QWidget):
+    """macOS-style "genie" minimize: the window bends into a funnel towards the card, then slides
+    into it. Drawn as thin horizontal strips, each mapped onto its own trapezoid (QTransform.quadToQuad)."""
+
+    def __init__(self, pixmap, win, card, area):
+        super().__init__(None, QtCore.Qt.Tool | QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint)
+        self.setAttribute(QtCore.Qt.WA_TranslucentBackground)
+        self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating)
+        self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        self.pm, self.t = pixmap, 0.0
+        self.setGeometry(area)                    # covers the window and the card: we draw in between
+        o = area.topLeft()
+        self.win = QtCore.QRectF(win.translated(-o))
+        self.card = QtCore.QRectF(card.translated(-o))
+        self.strips = 90
+
+    def set_t(self, t):
+        self.t = t
+        self.update()
+
+    def _edges(self, y, bend):
+        """left and right x of the funnel at height y (bend 0 = straight window, 1 = full funnel)"""
+        w, c = self.win, self.card
+        span = max(1.0, c.top() - w.top())
+        k = bend * _smooth((y - w.top()) / span)
+        return w.left() + (c.left() - w.left()) * k, w.right() + (c.right() - w.right()) * k
+
+    def paintEvent(self, e):
+        t = self.t
+        bend = _smooth(t / 0.45)                  # 1: the sides curve towards the card
+        slide = _smooth((t - 0.35) / 0.65)        # 2: the picture slides down into it
+        w, c = self.win, self.card
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setOpacity(1.0 - 0.6 * _smooth((t - 0.7) / 0.3))
+        sw, sh = float(self.pm.width()), float(self.pm.height())
+        top = w.top() + (c.top() - w.top()) * slide
+        bottom = w.bottom() + (c.bottom() - w.bottom()) * slide
+        n = self.strips
+        for i in range(n):
+            v0, v1 = i / float(n), (i + 1) / float(n)
+            y0, y1 = top + (bottom - top) * v0, top + (bottom - top) * v1 + 0.6     # 0.6 px: no seams
+            l0, r0 = self._edges(y0, bend)
+            l1, r1 = self._edges(y1, bend)
+            src = QtGui.QPolygonF([QtCore.QPointF(0, v0 * sh), QtCore.QPointF(sw, v0 * sh),
+                                   QtCore.QPointF(sw, v1 * sh), QtCore.QPointF(0, v1 * sh)])
+            dst = QtGui.QPolygonF([QtCore.QPointF(l0, y0), QtCore.QPointF(r0, y0),
+                                   QtCore.QPointF(r1, y1), QtCore.QPointF(l1, y1)])
+            tr = QtGui.QTransform()
+            if not QtGui.QTransform.quadToQuad(src, dst, tr):
+                continue
+            p.setTransform(tr)
+            p.drawPixmap(QtCore.QRectF(0, v0 * sh, sw, (v1 - v0) * sh + 1), self.pm,
+                         QtCore.QRectF(0, v0 * sh, sw, (v1 - v0) * sh + 1))
+        p.end()
+
+
+def genie(pixmap, win, card, done, ms=480, reverse=False):
+    """window rect -> card rect (reverse: card -> window), bending like macOS"""
+    area = win.united(card).adjusted(-2, -2, 2, 2)
+    g = Genie(pixmap, win, card, area)
+    g.set_t(1.0 if reverse else 0.0)
+    g.show()
+    a = QtCore.QVariantAnimation(g)
+    a.setDuration(ms)
+    a.setStartValue(1.0 if reverse else 0.0)
+    a.setEndValue(0.0 if reverse else 1.0)
+    a.setEasingCurve(QtCore.QEasingCurve.InOutSine)
+    a.valueChanged.connect(g.set_t)
+
+    def end_():
+        if done(g) is not True:                   # done() returns True: it removes the picture itself
+            g.hide()
+            g.deleteLater()
+    a.finished.connect(end_)
+    a.start()
+    return a
+
+
+def fly(pixmap, start, end, done, ms=320, fade_in=False):
+    """animate a picture of the window from rect `start` to rect `end` (genie-like: ease, fade, rounding)"""
+    w = _Fly(pixmap)
+    w.setGeometry(start)
+    w.setWindowOpacity(0.0 if fade_in else 1.0)
+    w.show()
+    g = QtCore.QPropertyAnimation(w, b"geometry", w)
+    g.setDuration(ms)
+    g.setStartValue(start)
+    g.setEndValue(end)
+    g.setEasingCurve(QtCore.QEasingCurve.InOutCubic)
+    o = QtCore.QPropertyAnimation(w, b"windowOpacity", w)
+    o.setDuration(ms)
+    o.setStartValue(0.0 if fade_in else 1.0)
+    o.setEndValue(1.0 if fade_in else 0.15)
+    o.setEasingCurve(QtCore.QEasingCurve.InQuad if not fade_in else QtCore.QEasingCurve.OutQuad)
+    grp = QtCore.QParallelAnimationGroup(w)
+    grp.addAnimation(g)
+    grp.addAnimation(o)
+    big, small = max(start.width(), end.width()), min(start.width(), end.width())
+
+    def rounding(_):                              # square corners at window size, the card's 14 px at card size
+        w.radius = 14.0 * (1.0 - (w.width() - small) / float(max(1, big - small)))
+        w.update()
+    g.valueChanged.connect(rounding)
+
+    def end_():
+        w.hide()
+        w.deleteLater()
+        done()
+    grp.finished.connect(end_)
+    grp.start()
+    return grp
 
 
 # ------------------------------------------------------------------------------------- worker
@@ -489,6 +880,8 @@ ADVANCED = [
         ("people_threshold", "Detection confidence", {"rng": (0.05, 0.95), "step": 0.05}),
         ("people_max", "Most people followed", {"rng": (1, 64)}),
         ("people_detect_interval", "Look for new people every (frames)", {"rng": (1, 50)}),
+        ("tracker", "Follow them with", {"choices": [("sam2", "SAM 2.1"),
+                                                     ("sam3", "SAM 3.1 tracker (new, experimental)")]}),
     ]),
     ("People", [
         ("sapiens_size", "Normal model", {"choices": SIZES}),
@@ -503,7 +896,13 @@ ADVANCED = [
     ("Scene", [
         ("moge_resolution_level", "Detail", {"rng": (0, 9)}),
         ("moge_refine_steps", "Refinement", {"rng": (0, 8)}),
-        ("vda_max_res", "Depth resolution", {"rng": (256, 4096)}),
+        ("vda_max_res", "Depth resolution (Video Depth Anything)", {"rng": (256, 4096)}),
+        ("depthpro2_size", "Depth Pro 2 model", {"choices": [("s", "S (fast)"), ("b", "B"), ("l", "L"),
+                                                            ("h", "H+ (best, heavy)")]}),
+        ("depthpro2_max_res", "Depth Pro 2 resolution", {"rng": (256, 4096)}),
+        ("depthpro2_window", "Depth Pro 2 frames seen together", {"rng": (2, 64)}),
+        ("dvd_size", "DVD resolution (short side)", {"rng": (256, 1080)}),
+        ("dvd_window", "DVD frames seen together (4n+1)", {"rng": (5, 161), "step": 4}),
     ]),
     ("Flicker removal", [
         ("stab_radius", "Frames on each side", {"rng": (0, 6)}),
@@ -518,7 +917,7 @@ ADVANCED = [
     ("Alpha: Foreground (LTX)", [
         ("ltx_max_width", "Max width", {"rng": (256, 1920)}),
         ("ltx_max_height", "Max height", {"rng": (256, 1088)}),
-        ("ltx_chunk", "Frames per pass", {"rng": (1, 121)}),
+        ("ltx_chunk", "Frames per pass (8n+1)", {"rng": (9, 121), "step": 8}),
         ("ltx_seed", "Seed", {"rng": (0, 2 ** 31 - 1)}),
     ]),
     ("Albedo", [
@@ -538,16 +937,63 @@ ADVANCED = [
     ]),
     ("Files", [
         ("half_float", "Half float", {}),
+        ("write_rgba", "Plate in rgba too", {}),
         ("comparison_layers", "Extra comparison layers", {}),
     ]),
+    ("Camera", [
+        ("camera_filmback", "Film back width (mm)", {"rng": (1, 100), "step": 0.1}),
+        ("camera_res", "Working size", {"rng": (280, 1512)}),
+        ("camera_max_frames", "Frames seen at most", {"rng": (10, 400)}),
+    ]),
 ]
+
+
+# a field shows only when the model it tunes is the one picked (the others keep their values)
+SHOWN_WHEN = {
+    "vda_max_res": lambda s: s.depth_enabled and s.depth_source == "vda",
+    "depthpro2_size": lambda s: s.depth_enabled and s.depth_source == "depthpro2",
+    "depthpro2_max_res": lambda s: s.depth_enabled and s.depth_source == "depthpro2",
+    "depthpro2_window": lambda s: s.depth_enabled and s.depth_source == "depthpro2",
+    "dvd_size": lambda s: s.depth_enabled and s.depth_source == "dvd",
+    "dvd_window": lambda s: s.depth_enabled and s.depth_source == "dvd",
+    "albedo_variant": lambda s: s.albedo_source == "marigold",
+}
+GROUP_WHEN = {
+    "People": lambda s: s.normals_enabled,
+    "Scene": lambda s: s.normals_enabled or s.depth_enabled,
+    "Flicker removal": lambda s: s.normals_enabled,
+    "Alpha: Selection (MatAnyone 2)": lambda s: s.alpha_enabled and s.alpha_source == "matanyone",
+    "Alpha: Foreground (LTX)": lambda s: s.alpha_enabled and s.alpha_source == "ltx",
+    "Albedo": lambda s: s.albedo_enabled,
+    "Camera": lambda s: s.depth_enabled and s.camera_enabled,
+}
+# one line under the cryptic ones
+HELP = {
+    "moge_resolution_level": "0 fast and soft, 9 sharpest (slower)",
+    "moge_refine_steps": "extra passes on fine geometry",
+    "crop_padding": "room around each person in their crop",
+    "feather_px": "how softly the crops blend into the scene",
+    "crop_chunk": "higher = steadier crops on moving people",
+    "stab_radius": "neighbour frames averaged against flicker",
+    "stab_sigma": "lower = only removes small flicker",
+    "stab_max_angle": "beyond this change, a pixel is not averaged (no ghosts)",
+    "depthpro2_window": "more = steadier in time, more VRAM",
+    "dvd_window": "more = steadier in time, more VRAM",
+    "matanyone_warmup": "passes on the first frame before following",
+    "ltx_chunk": "more = steadier, more VRAM",
+    "cosmos_steps": "more = cleaner, slower",
+    "half_float": "smaller files; depth and P always stay full float",
+    "write_rgba": "the EXR shows the plate when opened",
+    "camera_filmback": "the focal of the .nk follows it (36 = full frame)",
+    "camera_max_frames": "longer shots: the frames between are interpolated",
+}
 
 
 class AdvancedDialog(QtWidgets.QDialog):
     def __init__(self, s, parent, people=False, dev=False):
         super().__init__(parent)
         self.setWindowTitle("Segmentation settings" if people else "Advanced settings")
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(540)
         outer = QtWidgets.QVBoxLayout(self)
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
@@ -557,8 +1003,46 @@ class AdvancedDialog(QtWidgets.QDialog):
         v = QtWidgets.QVBoxLayout(host)
         v.setContentsMargins(18, 6, 18, 6)
         self.w = {}
+        self.gpu = None
+        if not people:
+            from . import config as _cfg
+            h = QtWidgets.QLabel("GPU MEMORY")
+            h.setObjectName("h2")
+            v.addSpacing(8)
+            v.addWidget(h)
+            f = QtWidgets.QFormLayout()
+            f.setHorizontalSpacing(18)
+            self.gpu = _widget(_cfg.gpu_preset_of(s) or "", [("24", "24 GB or more"), ("16", "16 GB"),
+                                                              ("12", "12 GB"), ("8", "8 GB"), ("", "Custom")])
+            lab = QtWidgets.QLabel("Frames per pass")
+            lab.setFixedWidth(260)
+            box = QtWidgets.QWidget()
+            bl = QtWidgets.QVBoxLayout(box)
+            bl.setContentsMargins(0, 0, 0, 0)
+            bl.setSpacing(1)
+            hl = QtWidgets.QLabel("long shots go through in pieces that overlap and blend")
+            hl.setObjectName("help")
+            hl.setWordWrap(True)
+            hl.setFixedWidth(260)
+            bl.addWidget(lab)
+            bl.addWidget(hl)
+            f.addRow(box, self.gpu)
+            v.addLayout(f)
+
+            def preset(*_):
+                key = _get(self.gpu)
+                if key:
+                    for k, val in _cfg.GPU_PRESETS[key].items():
+                        if k in self.w:
+                            _set(self.w[k], val)
+            self.gpu.currentIndexChanged.connect(preset)
         for title, rows in ADVANCED:
             if (title == PEOPLE_GROUP) != people:
+                continue
+            if not GROUP_WHEN.get(title, lambda _: True)(s):
+                continue
+            rows = [r for r in rows if SHOWN_WHEN.get(r[0], lambda _: True)(s)]
+            if not rows:
                 continue
             h = QtWidgets.QLabel(title.upper())
             h.setObjectName("h2")
@@ -573,8 +1057,21 @@ class AdvancedDialog(QtWidgets.QDialog):
                 w = _widget(getattr(s, field), **kw)
                 self.w[field] = w
                 lab = QtWidgets.QLabel(label)
-                lab.setFixedWidth(230)                 # same column for every group
+                lab.setWordWrap(True)
+                lab.setFixedWidth(260)                 # same column for every group
                 w.setMinimumWidth(150)
+                if field in HELP:
+                    box = QtWidgets.QWidget()
+                    bl = QtWidgets.QVBoxLayout(box)
+                    bl.setContentsMargins(0, 0, 0, 0)
+                    bl.setSpacing(1)
+                    hl = QtWidgets.QLabel(HELP[field])
+                    hl.setObjectName("help")
+                    hl.setWordWrap(True)
+                    hl.setFixedWidth(260)
+                    bl.addWidget(lab)
+                    bl.addWidget(hl)
+                    lab = box
                 f.addRow(lab, w)
             v.addLayout(f)
         self.dev = None
@@ -599,11 +1096,21 @@ class AdvancedDialog(QtWidgets.QDialog):
         outer.addLayout(row)
         ok.clicked.connect(self.accept)
         reset.clicked.connect(lambda: [_set(w, getattr(Settings(), k)) for k, w in self.w.items()])
-        self.resize(520, 330 if people else 680)
+        self.resize(580, 330 if people else 680)
 
     def apply(self, s):
+        from . import config as _cfg
+        if self.gpu is not None and _get(self.gpu):
+            _cfg.apply_gpu_preset(s, _get(self.gpu))      # also the windows of the models not shown
         for k, w in self.w.items():
             setattr(s, k, _get(w))
+        # what each model takes: LTX 8n+1, DVD (Wan) 4n+1, an overlap smaller than the window
+        s.ltx_chunk = _cfg.snap_8n1(s.ltx_chunk)
+        s.dvd_window = _cfg.snap_4n1(s.dvd_window)
+        s.ltx_overlap = min(s.ltx_overlap, s.ltx_chunk // 2)
+        s.dvd_overlap = min(s.dvd_overlap, s.dvd_window // 2)
+        s.depthpro2_overlap = min(s.depthpro2_overlap, max(0, s.depthpro2_window - 1))
+        s.gpu_preset = _cfg.gpu_preset_of(s)
 
 
 
@@ -658,11 +1165,13 @@ class ModelsDialog(QtWidgets.QDialog):
         self.token = None
         v = QtWidgets.QVBoxLayout(self)
         v.setContentsMargins(20, 16, 20, 16)
-        self.note = QtWidgets.QLabel(note or "Models are downloaded once. The ones you already have (for example "
-                                     "in your ComfyUI models) are found by name and not downloaded again.")
+        self.note = QtWidgets.QLabel(note or "Models you already have (ComfyUI) are reused.")
         self.note.setWordWrap(True)
         self.note.setObjectName("muted")
         v.addWidget(self.note)
+        self.space = QtWidgets.QLabel(_space_text())
+        self.space.setTextFormat(QtCore.Qt.RichText)
+        v.addWidget(self.space)
         v.addSpacing(6)
         self.grid = QtWidgets.QGridLayout()
         self.grid.setHorizontalSpacing(14)
@@ -766,6 +1275,7 @@ class ModelsDialog(QtWidgets.QDialog):
         if self.token:
             env.insert("HF_TOKEN", self.token)
         env.insert("PYTHONIOENCODING", "utf-8")
+        env.insert("PTA_DEPTHPRO2_SIZE", str(getattr(self.s, "depthpro2_size", "l")))
         self.proc = QtCore.QProcess(self)
         self.proc.setProcessEnvironment(env)
         self.proc.setWorkingDirectory(str(_APP))
@@ -844,15 +1354,20 @@ class ModelsDialog(QtWidgets.QDialog):
 class Main(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("PlateToAOVs")
-        self.setWindowIcon(QtGui.QIcon(os.path.join(ASSETS, "pta_icon.png")))
+        self.setWindowTitle("PlateToAOVs %s" % __version__)
+        ico = os.path.join(ASSETS, "pta_icon.ico")      # all sizes (16 to 256): sharp in the taskbar too
+        self.setWindowIcon(QtGui.QIcon(ico if os.path.isfile(ico) else os.path.join(ASSETS, "pta_icon.png")))
         self.resize(1560, 920)
         fresh = os.environ.get("PTA_FRESH_TEST") == "1"   # first-install test: settings of its own
-        self.qs = QtCore.QSettings("PlateToAOVs", "PlateToAOVs-fresh-test" if fresh else "PlateToAOVs")
-        if not fresh and not self.qs.allKeys():   # settings saved before the rename (LiveActionAOVs)
-            old_qs = QtCore.QSettings("LiveActionAOVs", "LiveActionAOVs")
-            for k in old_qs.allKeys():
-                self.qs.setValue(k, old_qs.value(k))
+        # 1.3 keeps its own settings (1.2 can still run next to it, unchanged); the first start copies them
+        self.qs = QtCore.QSettings("PlateToAOVs", "PlateToAOVs-fresh-test" if fresh else "PlateToAOVs-1.3")
+        if not fresh and not self.qs.allKeys():
+            for org, name in (("PlateToAOVs", "PlateToAOVs"), ("LiveActionAOVs", "LiveActionAOVs")):
+                old_qs = QtCore.QSettings(org, name)
+                if old_qs.allKeys():
+                    for k in old_qs.allKeys():
+                        self.qs.setValue(k, old_qs.value(k))
+                    break
         self.dev = self.qs.value("developer_mode", False, type=bool)
         self.s = self._load_last()
         self.job = None
@@ -921,19 +1436,37 @@ class Main(QtWidgets.QMainWindow):
         tl.addWidget(self.slider, 1)
         tl.addWidget(self.frame_lbl)
         lv.addLayout(tl)
+        self.res_bar = ResourceBar()
+        rb = QtWidgets.QHBoxLayout()
+        rb.setContentsMargins(6, 0, 0, 0)
+        rb.addWidget(self.res_bar, 1)
+        lv.addLayout(rb)
+        self.mon = _MonitorThread(self)
+        self.mon.values.connect(self.res_bar.set_values)
+        self.mon.values.connect(self._memory_watch)
+        self.mon.values.connect(lambda _: self._card_update() if self.runner is not None else None)
+        if os.environ.get("PTA_NO_MONITOR") != "1":
+            self.mon.start()
         root.addWidget(left, 1)
 
         # ---------- right: two pages, like Sammie-Roto. 1 People (who is who), 2 AOVs (everything else)
         side = QtWidgets.QWidget()
         side.setObjectName("side")
         side.setAttribute(QtCore.Qt.WA_StyledBackground, True)
-        side.setFixedWidth(340)
+        side.setFixedWidth(360)
         sv = QtWidgets.QVBoxLayout(side)
         sv.setContentsMargins(22, 20, 22, 18)
         sv.setSpacing(6)
         h1 = QtWidgets.QLabel("PlateToAOVs")
         h1.setObjectName("h1")
-        sv.addWidget(h1)
+        ver = QtWidgets.QLabel(__version__)
+        ver.setObjectName("version")
+        hrow = QtWidgets.QHBoxLayout()
+        hrow.setSpacing(8)
+        hrow.addWidget(h1)
+        hrow.addWidget(ver, 0, QtCore.Qt.AlignBottom)
+        hrow.addStretch(1)
+        sv.addLayout(hrow)
         sv.addSpacing(10)
         self.pages = Segmented([("people", "1   Segmentation"), ("aovs", "2   AOVs")])
         for b in self.pages.buttons.values():
@@ -961,7 +1494,9 @@ class Main(QtWidgets.QMainWindow):
         v1.addSpacing(6)
         self.cs = _widget(self.s.colorspace, [("srgb", "sRGB (PNG, JPG)"), ("linear", "Linear (EXR)"),
                                               ("acescg", "ACEScg (EXR)")])
-        form = QtWidgets.QFormLayout()
+        self.plate_form = QtWidgets.QWidget()
+        form = QtWidgets.QFormLayout(self.plate_form)
+        form.setContentsMargins(0, 0, 0, 0)
         form.setHorizontalSpacing(12)
         form.addRow(self._muted("Color"), self.cs)
         rng = QtWidgets.QHBoxLayout()
@@ -976,7 +1511,7 @@ class Main(QtWidgets.QMainWindow):
         rng.addSpacing(4)
         rng.addWidget(self.last, 1)
         form.addRow(self._muted("Frames"), rng)
-        v1.addLayout(form)
+        v1.addWidget(self.plate_form)
 
         self.people_box = QtWidgets.QWidget()
         pv = QtWidgets.QVBoxLayout(self.people_box)
@@ -1057,7 +1592,8 @@ class Main(QtWidgets.QMainWindow):
         v2 = QtWidgets.QVBoxLayout(p2)
         v2.setContentsMargins(0, 0, 0, 0)
         v2.setSpacing(6)
-        v2.addWidget(self._h2("PLATE"))
+        self.plate_h2 = self._h2("PLATE")
+        v2.addWidget(self.plate_h2)
         self.plate_sum = QtWidgets.QLabel("")
         self.plate_sum.setObjectName("plate")
         self.people_sum = self._muted("")
@@ -1069,6 +1605,13 @@ class Main(QtWidgets.QMainWindow):
         self.c_normals = QtWidgets.QCheckBox("Normals")
         self.c_normals.toggled.connect(lambda on: self.c_head.setEnabled(on))
         self.c_depth = QtWidgets.QCheckBox("Depth and position")
+        self.depth_q = _widget(self.s.depth_source, [("vda", "VDA"), ("depthpro2", "Depth Pro 2  \u00b7  new"),
+                                                     ("dvd", "DVD  \u00b7  new")])
+        self.depth_q.currentIndexChanged.connect(lambda *_: self._depth_rows())
+        self.depth_q.setToolTip("VDA (Video Depth Anything): the tested one.\n"
+                                "Depth Pro 2 (Apple): sharper edges, steady in time, metric.\n"
+                                "DVD: Wan 2.1 as a depth model, relative, brought to MoGe's metres.")
+        self.c_depth.toggled.connect(lambda on: self._depth_rows())
         self.c_alpha = QtWidgets.QCheckBox("Alpha")
         self.c_alpha.toggled.connect(lambda on: self.alpha_q.setEnabled(on))
         self.alpha_q = _widget(self.s.alpha_source, [("matanyone", "Selection (MatAnyone 2)"),
@@ -1083,13 +1626,34 @@ class Main(QtWidgets.QMainWindow):
         self.fov = _widget(self.s.fov_x, rng=(0, 170), step=1.0)
         self.fov.setDecimals(1)
         self.fov.setSuffix(" °")
-        self.fov.setSpecialValueText("auto")
+        self.fov.setSpecialValueText("auto (MoGe)")
+        self.fov.setToolTip("Horizontal field of view of the camera, used to turn the depth into P.\n"
+                            "auto: MoGe finds it on the plate. Set it when you know the lens\n"
+                            "(24 mm on Super 35 = 53\u00b0).")
         v2.addWidget(self.c_normals)
         hr = QtWidgets.QHBoxLayout()
         hr.setContentsMargins(25, 0, 0, 0)
         hr.addWidget(self.c_head)
         v2.addLayout(hr)
-        v2.addWidget(self.c_depth)
+        dr = QtWidgets.QHBoxLayout()
+        dr.addWidget(self.c_depth)
+        dr.addWidget(self.depth_q, 1)
+        v2.addLayout(dr)
+        self.c_camera = QtWidgets.QCheckBox("Camera and point cloud")
+        self.c_camera.setToolTip("Depth Anything 3: a layout camera for Nuke (.nk), a world P layer\n"
+                                 "(Pworld) and a point cloud (.ply). Not a final track.")
+        cr = QtWidgets.QHBoxLayout()
+        cr.setContentsMargins(25, 0, 0, 0)
+        cr.addWidget(self.c_camera)
+        self.cam_row = QtWidgets.QWidget()
+        self.cam_row.setLayout(cr)
+        v2.addWidget(self.cam_row)
+        self.fov_row = QtWidgets.QWidget()
+        fr = QtWidgets.QHBoxLayout(self.fov_row)
+        fr.setContentsMargins(25, 0, 0, 0)
+        fr.addWidget(self._muted("Field of view"))
+        fr.addWidget(self.fov, 1)
+        v2.addWidget(self.fov_row)
         ar = QtWidgets.QHBoxLayout()
         ar.addWidget(self.c_alpha)
         ar.addWidget(self.alpha_q, 1)
@@ -1098,14 +1662,30 @@ class Main(QtWidgets.QMainWindow):
         alr.addWidget(self.c_albedo)
         alr.addWidget(self.albedo_q, 1)
         v2.addLayout(alr)
-        fr = QtWidgets.QFormLayout()
-        fr.addRow(self._muted("Camera FOV"), self.fov)
-        v2.addLayout(fr)
-        b_adv = QtWidgets.QPushButton("Advanced settings...")
-        b_adv.setObjectName("link")
+        b_adv = QtWidgets.QPushButton("Advanced settings")
+        b_adv.setIcon(_icon("gear", "#ececec", 16))
+        b_adv.setIconSize(QtCore.QSize(14, 14))
+        v2.addSpacing(4)
         v2.addWidget(b_adv)
+        # under Advanced: what to do with a finished render (shown only when it applies)
+        self.b_cache = QtWidgets.QPushButton("")
+        self.b_cache.setToolTip("Frees the disk: the EXRs stay. Changing a setting afterwards computes the passes again.")
+        self.b_cache.clicked.connect(self._clear_cache)
+        self.b_cache.hide()
+        self.b_seams = QtWidgets.QPushButton("Check the joins")
+        self.b_seams.setToolTip("This shot went through in pieces: a graph of how much each pass changes from frame\n"
+                                "to frame, with the joins marked. A spike on a join = a visible jump.")
+        self.b_seams.clicked.connect(self._check_seams)
+        self.b_seams.hide()
+        tools = QtWidgets.QHBoxLayout()
+        tools.setContentsMargins(0, 6, 0, 0)
+        tools.setSpacing(8)
+        tools.addWidget(self.b_cache, 1)          # the same width as Advanced above, shared
+        tools.addWidget(self.b_seams, 1)
+        v2.addLayout(tools)
         v2.addStretch(1)
-        v2.addWidget(self._h2("OUTPUT"))
+        self.out_h2 = self._h2("OUTPUT")
+        v2.addWidget(self.out_h2)
         self.out_lbl = QtWidgets.QPushButton("")
         self.out_lbl.setObjectName("link")
         self.out_lbl.setToolTip("Click to choose another folder")
@@ -1132,10 +1712,17 @@ class Main(QtWidgets.QMainWindow):
         self.b_open.setObjectName("link")
         self.b_log = QtWidgets.QPushButton("Log")
         self.b_log.setObjectName("link")
+        self.b_report = QtWidgets.QPushButton("Copy report")
+        self.b_report.setObjectName("link")
+        self.b_report.setToolTip("Copies the version, GPU, settings and the last error, to paste in a message")
+        self.b_report.clicked.connect(self._copy_report)
+        self.b_report.hide()
         self.b_models = QtWidgets.QPushButton("Models")
         self.b_models.setObjectName("link")
         low.addWidget(self.b_open)
         low.addStretch(1)
+        low.addWidget(self.b_report)
+        low.addSpacing(12)
         low.addWidget(self.b_models)
         low.addSpacing(12)
         low.addWidget(self.b_log)
@@ -1150,13 +1737,16 @@ class Main(QtWidgets.QMainWindow):
 
         # ---------- signals
         b_choose.clicked.connect(self._pick_plate)
+        self.viewer.dropped.connect(self._open_plate)
+        self.viewer.browse.connect(self._pick_plate)
         self.look.editingFinished.connect(self._refresh_job)
         self.out_lbl.clicked.connect(self._pick_out)
         for w in (self.cs, self.first, self.last, self.alpha_q, self.albedo_q, self.fov):
             for sig in ("currentIndexChanged", "valueChanged"):
                 if hasattr(w, sig):
                     getattr(w, sig).connect(lambda *_: self._refresh_job())
-        for c in (self.c_normals, self.c_alpha, self.c_depth, self.c_albedo, self.c_head):
+        self.c_camera.toggled.connect(lambda on: self._depth_rows())
+        for c in (self.c_normals, self.c_alpha, self.c_depth, self.c_albedo, self.c_head, self.c_camera):
             c.toggled.connect(lambda *_: self._refresh_job())
         b_adv.clicked.connect(self._advanced)
         b_padv.clicked.connect(lambda: self._advanced(people=True))
@@ -1187,6 +1777,14 @@ class Main(QtWidgets.QMainWindow):
         self.page = "people"
         self._set_page("people")
 
+    def _depth_rows(self):
+        """under Depth: the camera box, and the field of view when there is no camera to give it"""
+        on = self.c_depth.isChecked()
+        self.depth_q.setEnabled(on)
+        self.cam_row.setVisible(on)
+        self.fov_row.setVisible(on and not self.c_camera.isChecked())
+        self.fov.setSpecialValueText("auto (Depth Pro 2)" if _get(self.depth_q) == "depthpro2" else "auto (MoGe)")
+
     def _h2(self, t):
         l = QtWidgets.QLabel(t)
         l.setObjectName("h2")
@@ -1209,6 +1807,15 @@ class Main(QtWidgets.QMainWindow):
         if not self.qs.value("ma2_720_v1", False):     # MatAnyone 2 leaks on neighbours at 1080: 720 now
             s.matanyone_max_side = Settings().matanyone_max_side
             self.qs.setValue("ma2_720_v1", True)
+        if not self.qs.value("gpu_preset_v1", False):  # 1.3: frames per pass from one GPU memory choice
+            from . import config as _cfg
+            if s.ltx_chunk == 25 and s.ltx_overlap == 2 and not _cfg.gpu_preset_of(s):
+                _cfg.apply_gpu_preset(s, "24")             # the old defaults: same as the 24 GB preset
+            self.qs.setValue("gpu_preset_v1", True)
+        if not self.qs.value("fov_auto_v1", False):    # 1.3: the field of view is found by MoGe by default
+            if s.fov_x == 86.0:                        # (86 deg was the old default, not a choice)
+                s.fov_x = 0.0
+            self.qs.setValue("fov_auto_v1", True)
         return s
 
     def _apply_quick(self, s):
@@ -1219,6 +1826,10 @@ class Main(QtWidgets.QMainWindow):
         self.look.setText(s.people_prompt)
         _set(self.fov, s.fov_x)
         _set(self.c_depth, s.depth_enabled)
+        _set(self.depth_q, s.depth_source)
+        self.depth_q.setEnabled(s.depth_enabled)
+        _set(self.c_camera, s.camera_enabled)
+        self._depth_rows()
         _set(self.c_albedo, s.albedo_enabled)
         _set(self.c_head, s.head_pass)
         _set(self.c_normals, s.normals_enabled)
@@ -1243,6 +1854,8 @@ class Main(QtWidgets.QMainWindow):
         s.people_prompt = ", ".join(p.strip() for p in self.look.text().split(",") if p.strip()) or "person"
         s.fov_x = _get(self.fov)
         s.depth_enabled = self.c_depth.isChecked()
+        s.depth_source = _get(self.depth_q)
+        s.camera_enabled = self.c_camera.isChecked()
         s.albedo_enabled = self.c_albedo.isChecked()
         s.head_pass = self.c_head.isChecked()
         s.normals_enabled = self.c_normals.isChecked()
@@ -1273,6 +1886,7 @@ class Main(QtWidgets.QMainWindow):
         return self.dev and self.page != "people"   # "More" menu
 
     def _refresh_job(self):
+        self._depth_rows()
         self.s = self._collect()
         try:
             self.qs.setValue("last_settings", json.dumps(dataclasses.asdict(self.s)))
@@ -1285,21 +1899,31 @@ class Main(QtWidgets.QMainWindow):
             if not self._view_visible(self.view):
                 self._set_view(next((k for k in ("final", "alpha", "depth", "albedo") if self._pass_view(k)), "plate"))
         if not self.s.input_pattern:
-            self.plate_lbl.setText("No plate")
-            self.plate_info.setText("Choose one frame of an image sequence.")
+            _txt(self.plate_lbl, "")
+            _txt(self.plate_info, "")
             self.out_lbl.setText("")
-            self.viewer.show_image(None, "Choose a plate to begin")
+            self.plate_form.hide()
+            self.viewer.drop_zone = True
+            self.viewer.show_image(None, "")
             return self._update_status()
         try:
             self.job = P.Job(self.s, log=lambda m: None)
         except Exception as e:
-            self.plate_lbl.setText("Plate not found")
-            self.plate_info.setText(str(e))
+            self.logwin.appendPlainText("plate: %s" % e)
+            gone = isinstance(e, (FileNotFoundError, OSError)) and not os.path.exists(self.s.input_pattern)
+            _txt(self.plate_lbl, "Plate not found" if gone else "Can't open this plate")
+            _txt(self.plate_info, _short(self.s.input_pattern, 46) + "\n" +
+                                    ("It was moved, renamed or deleted. Choose it again." if gone else
+                                     "Its frames could not be read (details in the Log)."))
+            self.plate_form.hide()
+            self.viewer.drop_zone = True
             self.viewer.show_image(None, "")
             return self._update_status()
+        self.plate_form.show()
+        self.viewer.drop_zone = False
         self._offer_previous()
         j = self.job
-        self.plate_lbl.setText(j.name)
+        _txt(self.plate_lbl, j.name)
         a, b = self._full = j.full_range
         for w, v in ((self.first, self.s.first or a), (self.last, self.s.last or b)):
             w.blockSignals(True)
@@ -1307,7 +1931,7 @@ class Main(QtWidgets.QMainWindow):
             w.setValue(v)
             w.blockSignals(False)
         whole = b - a + 1
-        self.plate_info.setText("%d frames  ·  %s–%s%s" % (j.n, j.frame_label(0), j.frame_label(j.n - 1),
+        _txt(self.plate_info, "%d frames  ·  %s–%s%s" % (j.n, j.frame_label(0), j.frame_label(j.n - 1),
                                                            "" if j.n >= whole else "  (of %d)" % whole))
         self.out_lbl.setText(_short(j.out))
         self.slider.blockSignals(True)
@@ -1340,8 +1964,15 @@ class Main(QtWidgets.QMainWindow):
     def _update_status(self):
         if self.runner is not None:
             return
+        self.b_open.setEnabled(self.job is not None and os.path.isdir(self.job.out))
+        self.b_clearall.setVisible(self.job is not None)
+        self._cache_link()
+        self.out_h2.setVisible(self.job is not None)
+        self.out_lbl.setVisible(self.job is not None)
         if self.job is None:
-            self.status.setText("<span style='color:#8e8e93'>Choose a plate to begin.</span>" if self.page == "people" else "")
+            self.status.setText("")
+            self.plate_sum.setText("No plate")
+            _txt(self.people_sum, "")
             self.b_run.setText(self._find_label() if self.page == "people" else "Generate")
             self.b_run.setEnabled(False)
             self.people_box.hide()
@@ -1354,16 +1985,16 @@ class Main(QtWidgets.QMainWindow):
             e = self.job.people_edits()
             ids = self.job._read_done("people").get("ids", [])
             kept = [k for k in ids if k not in set(int(x) for x in e.get("removed", [])) and str(k) not in e.get("same", {})]
-            self.people_sum.setText("%s selected: %s" % (self._count_text(kept, e).capitalize(),
+            _txt(self.people_sum, "%s selected: %s" % (self._count_text(kept, e).capitalize(),
                                                          ", ".join(self._pname(k, e) for k in kept))
                                     if kept else "Nothing selected")
         elif self.job.people_on():
-            self.people_sum.setText("Nothing selected yet: Generate will find people automatically.")
+            _txt(self.people_sum, "People: found automatically")
         else:
-            self.people_sum.setText("Segmentation off")
+            _txt(self.people_sum, "Segmentation off")
         steps = self.job.active_steps()
         if "write" not in steps:
-            self.status.setText("<span style='color:#8e8e93'>Turn on at least one pass.</span>")
+            self.status.setText("<span style='color:#8e8e93'>No pass selected</span>")
             self.b_run.setText("Generate")
             self.b_run.setEnabled(False)
             return
@@ -1378,33 +2009,30 @@ class Main(QtWidgets.QMainWindow):
                 stale.add(name)
                 todo.append(name)
         if not todo:
-            self.status.setText("<span style='color:#30d158'>\u2713</span>  All passes are generated")
-            self.b_run.setText("Up to date")
+            self.status.setText("<span style='color:#30d158'>\u2713</span>  Up to date")
+            self.b_run.setText("Generate")
             self.b_run.setEnabled(False)
         else:
             done = len(steps) - len(todo)
-            self.status.setText("<span style='color:#8e8e93'>Ready. %s</span>" %
-                                ("Nothing computed yet." if done == 0 else "%d of %d steps already done." % (done, len(steps))))
+            self.status.setText("" if done == 0 else
+                                "<span style='color:#8e8e93'>%d of %d steps already done</span>" % (done, len(steps)))
             self.b_run.setText("Generate")
 
     def _people_status(self):
         """page 1: Find people -> check / fix -> Next"""
         self.b_run.setEnabled(True)
         if not self.s.people_enabled:
-            self.status.setText("<span style='color:#8e8e93'>People finder is off (Segmentation > Settings): "
-                                "people are told apart by touching shapes.</span>")
+            self.status.setText("<span style='color:#8e8e93'>People finder off</span>")
             self.b_run.setText("Next: AOVs  →")
         elif not self._plate_ready():
             self.status.setText("<span style='color:#8e8e93'>Loading the plate...</span>")
             self.b_run.setText(self._find_label())
             self.b_run.setEnabled(False)
         elif not self._people_ready():
-            self.status.setText("<span style='color:#8e8e93'>Click on what you want to select, or let SAM 3.1 "
-                                "find it (Find).</span>")
+            self.status.setText("")
             self.b_run.setText(self._find_label())
         else:
-            self.status.setText("<span style='color:#30d158'>✓</span>  Check the numbers on a few frames, "
-                                "fix them if needed, then go to AOVs.")
+            self.status.setText("<span style='color:#30d158'>✓</span>  Check a few frames, then go to AOVs")
             self.b_run.setText("Next: AOVs  →")
 
     def _primary(self):
@@ -1532,6 +2160,8 @@ class Main(QtWidgets.QMainWindow):
         return d
 
     def _models_at_start(self):
+        if self._new_models_once():
+            return
         if not self.qs.value("models_at_start", True, type=bool):
             return
         try:
@@ -1541,6 +2171,24 @@ class Main(QtWidgets.QMainWindow):
         if miss:
             self._models("Some models needed by the passes you have turned on are not on this PC yet. "
                          "Download them here (once), or turn those passes off.")
+
+    def _new_models_once(self):
+        """after the update to 1.2: show the new optional models once (nothing changes until you pick them)"""
+        if self.qs.value("new_models_1_2", False, type=bool) or os.environ.get("PTA_FRESH_TEST") == "1":
+            return False
+        self.qs.setValue("new_models_1_2", True)
+        try:
+            from . import model_catalog as MC
+            st = MC.status(self.s)
+            if not any(st.get(k) for k in MC.NEW_KEYS):
+                return False
+        except Exception:
+            return False
+        self._models("New in 1.2, optional: Depth Pro 2 and DVD for depth, and the SAM 3.1 "
+                     "tracker. Download the ones you want to try, then pick them: depth next to its pass, the "
+                     "tracker in Advanced settings. The models you use now stay the "
+                     "default.")
+        return True
 
     def _run(self, until=None):
         if self.runner is not None:               # one job at a time (the plate may still be loading)
@@ -1580,12 +2228,35 @@ class Main(QtWidgets.QMainWindow):
         if step is None:
             return
         k = self.steps.index(step) + 1 if step in self.steps else 0
-        what = STEP_TEXT.get(step, step)
+        what = STEP_TEXT.get("moge_cam" if step == "moge" and not self.s.normals_enabled else step, step)
         extra = self.cur_detail
         if not extra:
             extra = "%d / %d" % (d, t) if d else "loading..."
+            left = self._eta(step, d, t)
+            if left:
+                extra += "  \u00b7  " + left
         self.status.setText("%s  <span style='color:#8e8e93'>%s  \u00b7  step %d of %d</span>"
                             % (what, extra, k, len(self.steps)))
+        changed = getattr(self, "_tray_step", None) != step
+        self._tray_step = step
+        self._tray_update(step_changed=changed)
+        self._card_update()
+
+    def _eta(self, step, d, t):
+        """'~2 min left' for this step, from the frames done since its first one (model loading not counted)"""
+        if not d or not t:
+            return ""
+        now = time.time()
+        if getattr(self, "_eta_step", None) != step or d < getattr(self, "_eta_d0", 0):
+            self._eta_step, self._eta_d0, self._eta_t0 = step, d, now
+            return ""
+        done = d - self._eta_d0
+        if done < 2:
+            return ""
+        sec = (now - self._eta_t0) / done * (t - d)
+        if sec < 60:
+            return "<1 min left" if sec > 5 else ""
+        return "~%d min left" % round(sec / 60) if sec < 3600 else "~%.1f h left" % (sec / 3600)
 
     def _log(self, m):
         self.logwin.appendPlainText(m)
@@ -1619,6 +2290,14 @@ class Main(QtWidgets.QMainWindow):
 
     def _finished(self, err):
         self.runner = None
+        self._cache_gb = {}
+        self._tray_step = None
+        away = self._away()
+        if self._card_shown():                    # the card says it is over; a click opens the window
+            ok = err in ("", "review")
+            self.mini.set_info(self.job.name if self.job else "PlateToAOVs",
+                               "Done" if ok else ("Cancelled" if err == "cancelled" else "Stopped: click to see why"),
+                               "Click to open", 1.0 if ok else 0.0, None)
         self.b_cancel.hide()
         self.b_run.show()
         self.bar.hide()
@@ -1643,12 +2322,19 @@ class Main(QtWidgets.QMainWindow):
             self.status.setText("Cancelled.")
             self.logwin.appendPlainText("cancelled")
         elif err:
-            self.status.setText("<span style='color:#ff453a'>Something went wrong.</span> "
-                                "<span style='color:#8e8e93'>%s</span>" % err[:200])
-            self.logwin.show()
+            self._last_err = err
+            title, hint = _friendly_error(err, getattr(self, "cur_step", None))
+            self.status.setText("<span style='color:#ff453a'>%s</span><br><span style='color:#8e8e93'>%s</span>"
+                                % (title, hint))
+            self.b_report.show()
+            if away and not self._card_shown():
+                self._notify("PlateToAOVs stopped", title)
         else:
             m, s = divmod(int(time.time() - self.t0), 60)
-            self.status.setText("<span style='color:#30d158'>\u2713</span>  Done in %s" % ("%dm %02ds" % (m, s) if m else "%ds" % s))
+            took = "%dm %02ds" % (m, s) if m else "%ds" % s
+            self.status.setText("<span style='color:#30d158'>\u2713</span>  Done in %s" % took)
+            if away and not self._card_shown():
+                self._notify("AOVs ready", "%s \u00b7 done in %s" % (self.job.name if self.job else "", took))
             if self.s.normals_enabled:
                 self._set_view("final")
 
@@ -1698,12 +2384,9 @@ class Main(QtWidgets.QMainWindow):
         same = {int(k): int(v) for k, v in e.get("same", {}).items()}
         kept = [k for k in ids if k not in removed and k not in same]
         if not ready:
-            self.people_msg.setText("Nobody selected yet: press Find below, or Select with clicks (New person / "
-                                    "New object) and click on them.")
+            _txt(self.people_msg, "")
         else:
-            self.people_msg.setText("%s. Untick one to leave it out, or say two numbers are the same."
-                                    % self._count_text(kept, e).capitalize() if ids else
-                                    "Nothing yet. Select with clicks, New person / New object, click on them.")
+            _txt(self.people_msg, self._count_text(kept, e).capitalize() if ids else "")
         self.rows_scroll.setVisible(bool(ids or extra))
         if sig == self._people_sig:
             return
@@ -2048,17 +2731,14 @@ class Main(QtWidgets.QMainWindow):
         on = self.b_fix.isChecked()
         self.fix_hint.setVisible(on or bool(self.pending))
         if on and self.sam is not None and not self.sam.is_ready:
-            self.fix_hint.setText("Loading SAM 2.1 for live clicks (a few seconds)...")
+            self.fix_hint.setText("Loading SAM 2.1...")
         elif self._want:
             self.fix_hint.setText("Cutting...")
         elif self.pending:
-            self.fix_hint.setText("Changes on %d frame%s. Propagate to follow everyone through the shot "
-                                  "with your clicks added (the others stay as they are)."
+            self.fix_hint.setText("Clicks on %d frame%s: Propagate to apply them to the shot"
                                   % (n_frames, "" if n_frames == 1 else "s"))
         else:
-            self.fix_hint.setText("Pick who, then click. On someone already found: left click adds the part under "
-                                  "it (a rifle...), right click removes it. New person: left = them, right = not them. "
-                                  "Everyone found stays: Propagate adds your clicks to it.")
+            self.fix_hint.setText("Left click adds, right click removes")
 
     def _apply_fixes(self):
         """Propagate: SAM 2.1 through the shot with all the keyframes"""
@@ -2082,19 +2762,76 @@ class Main(QtWidgets.QMainWindow):
     # ---------------------------------------------------------------- files
     def _pick_plate(self):
         start = os.path.dirname(self.s.input_pattern) if self.s.input_pattern else os.path.expanduser("~")
-        f, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Choose one frame of the plate", start,
-                                                     "Images (*.exr *.png *.jpg *.jpeg *.tif *.tiff *.dpx)")
-        if not f:
+        f, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Choose one frame of the plate, or a video", start,
+            "Plates (*.exr *.png *.jpg *.jpeg *.tif *.tiff *.dpx *.mov *.mp4 *.m4v *.mxf *.avi *.mkv *.webm);;"
+            "Images (*.exr *.png *.jpg *.jpeg *.tif *.tiff *.dpx);;Videos (*.mov *.mp4 *.m4v *.mxf *.avi *.mkv *.webm)")
+        if f:
+            self._open_plate(f)
+
+    def _open_plate(self, f):
+        """a plate picked in the file dialog or dropped on the viewer"""
+        from .io import video
+        if os.path.isdir(f):                      # a folder dropped: its first image
+            imgs = sorted(x for x in os.listdir(f) if x.lower().endswith(seq_ext()))
+            if not imgs:
+                return
+            f = os.path.join(f, imgs[0])
+        if video.is_video(f) and not video.converted(f) and not self._convert_video(f):
             return
         self.s.input_pattern = f
         self.s.output_dir = ""
         if f.lower().endswith(".exr") and _get(self.cs) == "srgb":
             _set(self.cs, "linear")
-        elif f.lower().endswith((".png", ".jpg", ".jpeg")):
-            _set(self.cs, "srgb")
+        elif f.lower().endswith((".png", ".jpg", ".jpeg")) or video.is_video(f):
+            _set(self.cs, "srgb")                 # a video is display-referred (Rec.709)
         self._full = None                         # a new plate: its whole range
         self.s.first = self.s.last = 0
         self._refresh_job()
+
+    def _convert_video(self, f):
+        """a .mov / .mp4 -> 16-bit PNG frames next to it, once (python -m pta.io.video, with a progress bar)"""
+        dlg = QtWidgets.QProgressDialog("Turning %s into frames..." % os.path.basename(f), "Cancel", 0, 0, self)
+        dlg.setWindowTitle("Video plate")
+        dlg.setWindowModality(QtCore.Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setMinimumWidth(460)
+        proc = QtCore.QProcess(self)
+        proc.setWorkingDirectory(str(_APP))
+        proc.setProcessChannelMode(QtCore.QProcess.MergedChannels)
+        res = {"pattern": None, "err": ""}
+        loop = QtCore.QEventLoop()
+
+        def read():
+            for line in bytes(proc.readAllStandardOutput()).decode("utf-8", "replace").splitlines():
+                line = line.strip()
+                if line.startswith("progress "):
+                    d, t = (int(x) for x in line[9:].split("/"))
+                    if t:
+                        dlg.setMaximum(t)
+                    dlg.setValue(min(d, t) if t else 0)
+                    dlg.setLabelText("Turning %s into frames: %d%s" % (os.path.basename(f), d, " / %d" % t if t else ""))
+                elif line.startswith("pattern "):
+                    res["pattern"] = line[8:]
+                elif line.startswith("error "):
+                    res["err"] = line[6:]
+                elif line:
+                    self.logwin.appendPlainText(line)
+        proc.readyReadStandardOutput.connect(read)
+        proc.finished.connect(loop.quit)
+        dlg.canceled.connect(proc.kill)
+        proc.start(PYTHON, ["-u", "-m", "pta.io.video", f])
+        loop.exec()
+        read()
+        dlg.close()
+        if res["pattern"]:
+            self.logwin.appendPlainText("video -> frames: %s" % res["pattern"])
+            return True
+        if not dlg.wasCanceled():
+            QtWidgets.QMessageBox.warning(self, "Video plate", "Could not read this video.\n%s\n\nYou can also "
+                                          "export it as an EXR or PNG sequence and pick one frame."
+                                          % (res["err"] or "ffmpeg failed"))
+        return False
 
     def _pick_out(self):
         d = QtWidgets.QFileDialog.getExistingDirectory(self, "Output folder", self.job.out if self.job else "")
@@ -2102,20 +2839,333 @@ class Main(QtWidgets.QMainWindow):
             self.s.output_dir = d
             self._refresh_job()
 
+    def _cache_link(self):
+        """'Clear cache (12.3 GB)' under the output folder, when there is something to free"""
+        gb = 0.0
+        if self.job is not None and self.runner is None and os.path.isdir(self.job.cache):
+            memo = getattr(self, "_cache_gb", {})           # a walk of the cache only when it can have changed
+            if self.job.cache not in memo:
+                memo[self.job.cache] = _folder_gb(self.job.cache)
+            self._cache_gb = memo
+            gb = memo[self.job.cache]
+        self.b_cache.setText("Clear cache  %.1f GB" % gb)
+        self.b_cache.setVisible(gb >= 0.05)
+        pieces = False
+        if self.job is not None and self.runner is None and os.path.isfile(self.job.exr_path(0)):
+            from .seamcheck import joins
+            pieces = any(joins(dataclasses.asdict(self.s), self.job.n).values())
+        self.b_seams.setVisible(pieces)
+
+    def _check_seams(self):
+        """runs the seam check on this render (its own process: matplotlib) and opens the graph"""
+        if self.job is None:
+            return
+        out = self.job.out
+        self.status.setText("<span style='color:#8e8e93'>Checking the joins...</span>")
+        proc = QtCore.QProcess(self)
+        proc.setWorkingDirectory(APP_DIR)
+        proc.setProcessChannelMode(QtCore.QProcess.MergedChannels)
+
+        def done(*_):
+            text = bytes(proc.readAll()).decode("utf-8", "replace")
+            self.logwin.appendPlainText(text)
+            lines = [l.strip() for l in text.splitlines() if "typical" in l]
+            self.status.setText("<br>".join(lines) or "<span style='color:#8e8e93'>See the Log.</span>")
+            png = os.path.join(out, "seamcheck.png")
+            if os.path.isfile(png):
+                QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(png))
+        proc.finished.connect(done)
+        proc.start(PYTHON, ["-m", "pta.seamcheck", out])
+
+    def _clear_cache(self):
+        if self.job is None or self.runner is not None:
+            return
+        gb = _folder_gb(self.job.cache)
+        if QtWidgets.QMessageBox.question(
+                self, "PlateToAOVs", "Delete %.1f GB of cache?\nThe EXRs stay. A later change computes the passes "
+                "again." % gb) != QtWidgets.QMessageBox.Yes:
+            return
+        import shutil
+        shutil.rmtree(self.job.cache, ignore_errors=True)
+        os.makedirs(self.job.cache, exist_ok=True)
+        self._cache_gb = {}
+        self._refresh_job()
+
+    def _copy_report(self):
+        import platform
+        lines = ["PlateToAOVs %s" % __version__, "Windows %s, Python %s" % (platform.version(), platform.python_version())]
+        try:
+            lines.append("GPU: %s" % P.vram_text())
+        except Exception:
+            pass
+        for mod in ("torch", "cv2", "numpy", "PySide6"):
+            try:
+                m = __import__(mod)
+                lines.append("%s %s" % (mod, getattr(m, "__version__", "?")))
+            except Exception as e:
+                lines.append("%s: %s" % (mod, e))
+        lines.append("plate: %s" % self.s.input_pattern)
+        lines.append("step: %s" % getattr(self, "cur_step", None))
+        lines.append("error: %s" % getattr(self, "_last_err", ""))
+        tail = self.logwin.toPlainText().splitlines()[-40:]
+        QtWidgets.QApplication.clipboard().setText("\n".join(lines + ["", "log:"] + tail))
+        self.status.setText(self.status.text() + "<br><span style='color:#30d158'>Report copied: paste it in a message.</span>")
+
     def _open_out(self):
         if self.job:
             os.makedirs(self.job.out, exist_ok=True)
             QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(self.job.out))
 
+    # ---------------------------------------------------------------- tray: progress while the window is away
+    def _tray_icon(self):
+        if getattr(self, "tray", None) is None and QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray = QtWidgets.QSystemTrayIcon(self.windowIcon(), self)
+            menu = QtWidgets.QMenu()
+            menu.addAction("Show PlateToAOVs", self._restore)
+            menu.addSeparator()
+            menu.addAction("Stop and quit", self._stop_and_quit)
+            self.tray.setContextMenu(menu)
+            self.tray.activated.connect(lambda r: self._restore() if r in (
+                QtWidgets.QSystemTrayIcon.Trigger, QtWidgets.QSystemTrayIcon.DoubleClick) else None)
+            self.tray.messageClicked.connect(self._restore)
+        return getattr(self, "tray", None)
+
+    def _away(self):
+        return self.isHidden() or self.isMinimized()
+
+    def _card_shown(self):
+        return getattr(self, "mini", None) is not None and self.mini.isVisible()
+
+    def _progress_text(self):
+        """'Depth · 12 / 30 · ~2 min left' (plain text, for the tray)"""
+        doc = QtGui.QTextDocument()
+        doc.setHtml(self.status.text())
+        return " ".join(doc.toPlainText().split()) or "Working..."
+
+    def _notify(self, title, text):
+        t = self._tray_icon()
+        if t is not None:
+            t.show()
+            t.showMessage(title, text, self.windowIcon(), 6000)
+
+    def _tray_update(self, step_changed=False):
+        t = getattr(self, "tray", None)
+        if t is None or self.runner is None:
+            return
+        txt = self._progress_text()
+        v = self.res_bar.v
+        mem = "  ".join(x for x in (
+            "VRAM %.1f / %.0f GB" % v["vram"] if v.get("vram") else "",
+            "RAM %.0f / %.0f GB" % v["ram"] if v.get("ram") else "") if x)
+        t.setToolTip("PlateToAOVs\n" + txt + ("\n" + mem if mem else ""))
+        if step_changed and self._away() and not self._card_shown():
+            self._notify("PlateToAOVs", txt)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QtCore.QEvent.WindowStateChange and self.isMinimized() and self.runner is not None:
+            # a minimize the native hook did not catch (other systems): fold into the card anyway
+            QtCore.QTimer.singleShot(0, lambda: (self.showNormal(), self.fold()))
+
+    def nativeEvent(self, kind, message):
+        """Windows: the minimize button (or a click on the taskbar button) during a run folds the window
+        into the card instead, without Windows' own minimize animation"""
+        if sys.platform == "win32" and self.runner is not None and kind == b"windows_generic_MSG":
+            try:
+                import ctypes.wintypes
+                msg = ctypes.wintypes.MSG.from_address(int(message))
+                if msg.message == 0x0112 and (msg.wParam & 0xFFF0) == 0xF020:     # WM_SYSCOMMAND, SC_MINIMIZE
+                    QtCore.QTimer.singleShot(0, self.fold)
+                    return True, 0
+            except Exception:
+                pass
+        return super().nativeEvent(kind, message)
+
+    # ---------------------------------------------------------------- the card: the app folded while it works
+    def _card(self):
+        if getattr(self, "mini", None) is None:
+            self.mini = MiniCard()
+            self.mini.clicked.connect(self.unfold)
+        return self.mini
+
+    def _card_update(self):
+        if getattr(self, "mini", None) is None or not self.mini.isVisible():
+            return
+        step = STEP_TEXT.get("moge_cam" if self.cur_step == "moge" and not self.s.normals_enabled else self.cur_step,
+                             self.cur_step or "Starting")
+        d, t = self.bar.value(), self.bar.maximum()
+        left = self._eta(self.cur_step, d, t) if t > 0 else ""
+        k = self.steps.index(self.cur_step) + 1 if self.cur_step in getattr(self, "steps", []) else 0
+        detail = "  \u00b7  ".join(x for x in ("%d / %d" % (d, t) if t > 0 else "", left.replace("~", ""),
+                                               "step %d of %d" % (k, len(self.steps)) if k else "") if x)
+        self.mini.set_info(self.job.name if self.job else "PlateToAOVs", step, detail,
+                           d / float(t) if t > 0 else 0.0, self.res_bar.v.get("vram"))
+
+    def fold(self):
+        """window -> card, with the window flying into the corner"""
+        if self.isHidden() or getattr(self, "_folding", False):
+            return
+        self._folding = True
+        card = self._card()
+        start = self.frameGeometry()
+        # what is on screen, title bar included: the picture matches the window exactly (no jump)
+        scr = self.screen() or QtGui.QGuiApplication.primaryScreen()
+        pm = scr.grabWindow(0, start.x() - scr.geometry().x(), start.y() - scr.geometry().y(),
+                            start.width(), start.height())
+        if pm.isNull() or pm.width() < 10:
+            pm = self.grab()
+        self._fold_pm, self._fold_rect = pm, start
+        self.logwin.hide()
+        self.hide()
+        self._card_update()
+
+        def landed(_g=None):
+            self._folding = False
+            card.setGeometry(card.corner())
+            card.setWindowOpacity(0.0)
+            card.show()
+            self._card_update()
+            a = QtCore.QPropertyAnimation(card, b"windowOpacity", card)
+            a.setDuration(160)
+            a.setStartValue(0.0)
+            a.setEndValue(1.0)
+            a.start(QtCore.QAbstractAnimation.DeleteWhenStopped)
+        self._anim = genie(pm, start, card.corner(), landed)
+
+    def unfold(self):
+        """card -> window, flying back to where it was"""
+        card = getattr(self, "mini", None)
+        if card is None or not card.isVisible() or getattr(self, "_folding", False):
+            return self._restore()
+        self._folding = True
+        pm = getattr(self, "_fold_pm", None) or self.grab()
+        end = getattr(self, "_fold_rect", None) or self.frameGeometry()
+        card.hide()
+
+        def landed(g):
+            # the window appears UNDER the last frame of the animation (same picture, same place), and
+            # the picture goes only once the window has painted: no blink
+            self.setWindowOpacity(0.0)
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+
+            def swap():
+                self.setWindowOpacity(1.0)
+                QtCore.QTimer.singleShot(40, lambda: (g.hide(), g.deleteLater()))
+                self._folding = False
+            QtCore.QTimer.singleShot(60, swap)
+            return True
+        self._anim = genie(pm, end, card.geometry(), landed, ms=420, reverse=True)
+
+    def _memory_watch(self, v):
+        """during a run, once: a notification when the video memory or the RAM is nearly full
+        (the usual reason a long step slows down to a crawl or stops)"""
+        if self.runner is None:
+            self._mem_warned = False
+            return
+        if getattr(self, "_mem_warned", False):
+            return
+        for name, key, limit in (("Video memory", "vram", 0.97), ("RAM", "ram", 0.93)):
+            if v.get(key) and v[key][0] / v[key][1] >= limit:
+                self._mem_warned = True
+                u, tot = v[key]
+                if self._away():
+                    self._notify("%s almost full" % name, "%.1f / %.0f GB. Close other apps, or pick a lower "
+                                 "GPU memory in Advanced settings." % (u, tot))
+                return
+
+    def _restore(self):
+        if getattr(self, "mini", None) is not None:
+            self.mini.hide()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _stop_and_quit(self):
+        if self.runner:
+            self.runner.cancel()
+            self.runner.proc.waitForFinished(3000)
+        self._quitting = True
+        self.close()
+
     def closeEvent(self, e):
+        if self.runner and not getattr(self, "_quitting", False) and self._tray_icon() is not None:
+            e.ignore()                        # keeps going in the background, next to the clock
+            self.hide()
+            self.logwin.hide()
+            self._notify("Still working in the background", self._progress_text() +
+                         "\nClick to open. Right click the icon to stop.")
+            self._tray_update()
+            return
         self._stop_sam()
         if self.runner:
             if QtWidgets.QMessageBox.question(self, "PlateToAOVs", "Still generating. Stop and quit?") != QtWidgets.QMessageBox.Yes:
                 return e.ignore()
             self.runner.cancel()
             self.runner.proc.waitForFinished(3000)
+        if getattr(self, "tray", None) is not None:
+            self.tray.hide()
+        self.mon.requestInterruption()
+        self.mon.wait(1500)
         self.logwin.close()
         e.accept()
+
+
+def _folder_gb(d):
+    total = 0
+    for root, _, files in os.walk(d):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total / 2 ** 30
+
+
+def _txt(label, text):
+    """set a label's text; an empty one takes no room"""
+    label.setText(text)
+    label.setVisible(bool(text))
+
+
+def _space_text():
+    """'Downloads go to D:\\...\\models  ·  412 GB free' (red under 50 GB)"""
+    import shutil
+    from . import config
+    try:
+        root = next((d for d in config.PATHS["model_dirs"] if os.path.isdir(d)), config._abs("models"))
+        free = shutil.disk_usage(root).free / 2 ** 30
+    except Exception:
+        return ""
+    col = "#ff453a" if free < 50 else "#8e8e93"
+    return ("<span style='color:#8e8e93'>Downloads go to</span> %s  <span style='color:%s'>\u00b7  %.0f GB free</span>"
+            % (_short(root, 52), col, free))
+
+
+def seq_ext():
+    return (".exr", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".dpx")
+
+
+def _friendly_error(err, step=None):
+    """(what happened, what to do) in plain words; the full error stays in the Log"""
+    import re
+    e = err.strip()
+    where = STEP_TEXT.get(step, "")
+    m = re.match(r"cannot read (.+)", e)
+    if m:
+        return ("Can't read a frame of the plate.",
+                "%s<br>Re-export it as EXR (ZIP or no compression), 16-bit TIFF or PNG. "
+                "Copy report if it still fails." % os.path.basename(m.group(1).replace("\\", "/")))
+    if e.startswith("Disk full"):
+        return ("Disk full.", e[len("Disk full:"):].strip())
+    if "CUDA out of memory" in e or "OutOfMemoryError" in e:
+        return ("Not enough GPU memory%s." % (" for " + where.lower() if where else ""),
+                "Close other GPU apps (ComfyUI, Resolve, games) or lower the resolution in Advanced settings.")
+    if "No module named" in e or "DLL load failed" in e:
+        return ("A part of the app is missing.", "Run setup.bat again with the app closed. %s" % e[:120])
+    return ("Something went wrong%s." % (" during " + where.lower() if where else ""),
+            "%s<br>Copy report and send it, the details are in the Log." % e[:160])
 
 
 def _short(p, n=40):
@@ -2144,7 +3194,8 @@ def main():
     if sys.platform == "win32":                 # own taskbar entry and icon, not python.exe's
         try:
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PlateToAOVs.PTA")
+            from .winshell import APP_ID
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
         except Exception:
             pass
     app = QtWidgets.QApplication(sys.argv)
@@ -2156,6 +3207,9 @@ def main():
     app.setStyleSheet(STYLE)
     w = Main()
     w.show()
+    from . import winshell                     # PTA's icon in the taskbar, pinned or not
+    winshell.set_window(w.winId())
+    w.logwin.winId() and winshell.set_window(w.logwin.winId())
     return app.exec()
 
 

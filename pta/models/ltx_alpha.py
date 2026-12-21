@@ -7,10 +7,12 @@ Exactly the graph of the ComfyUI workflow, but the nodes are called as Python fu
   tiled decode. Plate fit/pad/8n+1 and the unpad/resize afterwards are the NukeBridge helpers.
 """
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 
 from . import comfy_lib
+from ..chunks import windows, crossfade   # noqa: F401 (pipeline imports them from here)
 
 SIGMAS = "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"
 
@@ -107,7 +109,7 @@ class LTXAlpha(object):
         prog = progress or (lambda f: None)
 
         def on_sample(v, t):
-            self.say("Step %d of %d  %s" % (v, t, label))
+            self.say("%s  \u00b7  diffusion %d/%d" % (label, v, t))
             prog(0.9 * v / max(t, 1))
 
         def on_decode(v, t):

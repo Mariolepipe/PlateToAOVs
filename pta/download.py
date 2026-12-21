@@ -6,6 +6,7 @@ The app asks at start-up (Models window). From a terminal:
     python -m pta.download moge|sam3|sam2|sapiens|depth|matanyone|ltx|cosmos   one of them
     python -m pta.download people|normals|depth|matanyone|alpha|albedo        what one feature needs
     python -m pta.download all         core + LTX (Foreground alpha, ~38 GB) + Cosmos (albedo, ~30 GB)
+    python -m pta.download depthpro2|dvd|tracker31   the optional newer models (1.2)
 
 Gated repos (LTX-2.5, Cosmos): accept the license on their Hugging Face page first,
 then enter a READ token when asked (huggingface.co > Settings > Access Tokens)."""
@@ -97,9 +98,33 @@ def cosmos():
     download()
 
 
+def depthpro2():
+    from .models.depthpro2 import download
+    download(os.environ.get("PTA_DEPTHPRO2_SIZE") or config.Settings().depthpro2_size)   # the size picked in the app
+
+
+def dvd():
+    from .models.dvd import download
+    download()
+
+
+def tracker31():                           # facebook/sam3.1 is gated: token needed
+    _login()
+    from .models.sam31_tracker import download
+    download()
+
+
+def camera():
+    from .models import vendor
+    from .models.da3_camera import download
+    vendor.install("DA3", print)
+    download()
+
+
 CORE = ["moge", "sam3", "sam2", "sapiens", "depth", "matanyone"]
 ALL = {"moge": moge, "sam3": sam3, "sam2": sam2, "sapiens": sapiens, "depth": depth, "matanyone": matanyone,
-       "ltx": ltx, "cosmos": cosmos}
+       "ltx": ltx, "cosmos": cosmos, "depthpro2": depthpro2, "dvd": dvd, "tracker31": tracker31,
+       "camera": camera}
 # the groups of the app's Models window (pta.model_catalog)
 GROUPS = {"people": ["sam3", "sam2"], "normals": ["sapiens", "moge"], "depth": ["depth"], "alpha": ["ltx"],
           "matanyone": ["matanyone"],

@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import time
 
@@ -27,7 +28,7 @@ from .stages import debug as D
 from .stages import temporal
 from .models.base import free_vram
 
-GPU_STEPS = ("people", "seg", "crops", "moge", "stabilize", "depth", "alpha", "albedo")
+GPU_STEPS = ("people", "seg", "crops", "moge", "stabilize", "depth", "alpha", "albedo", "camera")
 
 
 def vram_text():
@@ -44,22 +45,28 @@ def vram_text():
 STEPS = [
     ("plate", ("input_pattern", "first", "last", "colorspace"), ()),
     ("people", ("people_enabled", "sam3_model", "people_prompt", "people_threshold", "people_max",
-                "people_detect_interval"), ("plate",)),
+                "people_detect_interval", "tracker"), ("plate",)),
     ("seg", ("seg_size",), ("plate",)),
     ("crops", ("normals_enabled", "sapiens_size", "crop_padding", "head_pass", "head_fraction", "feather_px",
                "crop_chunk"), ("seg",)),
     ("moge", ("moge_model", "moge_resolution_level", "fov_x", "moge_refine_steps"), ("plate",)),
     ("merge", ("mask_erode_px", "mask_blur_px"), ("crops", "moge", "seg")),
     ("stabilize", ("stab_radius", "stab_sigma", "stab_max_angle"), ("merge",)),
-    ("depth", ("vda_model", "vda_input_size", "vda_max_res", "vda_fp16"), ("plate",)),
+    ("depth", ("vda_model", "vda_input_size", "vda_max_res", "vda_fp16", "depth_source", "depthpro2_size",
+               "depthpro2_max_res", "depthpro2_window", "depthpro2_overlap", "dvd_size", "dvd_window",
+               "dvd_overlap"),
+     ("plate",)),
     ("alpha", ("alpha_source", "ltx_unet", "ltx_lora", "ltx_text_encoder", "ltx_vae", "ltx_max_width",
                "ltx_max_height", "ltx_seed", "ltx_chunk", "ltx_overlap", "ltx_fps", "feather_px",
                "matanyone_max_side", "matanyone_warmup", "matanyone_grow"), ("seg", "crops")),
     ("albedo", ("albedo_source", "albedo_variant", "albedo_steps", "cosmos_material", "cosmos_geometry",
                 "cosmos_steps", "cosmos_overlap", "cosmos_backend", "cosmos_guidance", "cosmos_face_crops",
                 "cosmos_face_size", "cosmos_face_edge"), ("plate",)),
+    ("camera", ("camera_enabled", "camera_res", "camera_ray", "camera_max_frames"), ("plate",)),
     ("write", ("half_float", "comparison_layers", "name", "output_dir", "normals_enabled", "depth_enabled",
-               "alpha_enabled", "albedo_enabled"), ("stabilize", "moge", "depth", "alpha", "albedo")),
+               "alpha_enabled", "albedo_enabled", "camera_enabled", "camera_filmback", "write_rgba",
+               "fov_x", "depth_source"),
+     ("stabilize", "moge", "depth", "alpha", "albedo", "camera")),
 ]
 STEP_NAMES = [s[0] for s in STEPS]
 
@@ -67,13 +74,28 @@ STEP_NAMES = [s[0] for s in STEPS]
 STEP_VERSION = {"people": 4,              # 4: SAM 2.1 keyframes + propagation (Sammie-Roto style)
                 "seg": 2,                 # 2: single-channel PNGs were written mirrored
                 "albedo": 3,              # 2: face crops on the head only, 3: blend inside the head
-                "alpha": 9,               # 4: one crop per numbered person (SAM3), 5: objects = SAM mask
+                "alpha": 10,               # 4: one crop per numbered person (SAM3), 5: objects = SAM mask
                                           # 6: what a person holds stays in their alpha again
                                           # 7: no bleed from people you did not select
                                           # 8: Foreground (LTX, whole frame) / Selection (MatAnyone 2)
                                           # 9: Selection: no seam where two numbers touch
+                                          # 10: LTX windows of 8n+1 frames, cross-faded
                 "crops": 3,               # 2: one crop per numbered person, 3: the crop holds all of them
-                "write": 3}               # 2: passes can be turned off, 3: people id layer
+                "write": 4}               # 2: passes can be turned off, 3: people id layer,
+                                          # 4: plate padding, world P + camera, Nuke script
+
+
+def _unused(name, s):
+    """settings that do not change a step's result with the models picked for it"""
+    dp2 = ("depthpro2_size", "depthpro2_max_res", "depthpro2_window", "depthpro2_overlap")
+    vda = ("vda_model", "vda_input_size", "vda_max_res", "vda_fp16")
+    if name == "depth":
+        src = getattr(s, "depth_source", "vda")
+        dvd = ("dvd_size", "dvd_window", "dvd_overlap")
+        return {"vda": ("depth_source",) + dp2 + dvd, "depthpro2": vda + dvd, "dvd": vda + dp2}.get(src, ())
+    if name == "people":
+        return ("tracker",) if getattr(s, "tracker", "sam2") == "sam2" else ()
+    return ()
 
 
 class Cancelled(Exception):
@@ -103,13 +125,18 @@ class Job(object):
         self.detail = detail or (lambda text: None)    # one-line "what is happening now" for the UI
         self._progress = progress or (lambda step, d, t: None)
         self._cancel = cancel or (lambda: False)
-        src = seq.find_sequence(settings.input_pattern)
+        from .io import video
+        spec, home = settings.input_pattern, None
+        if video.is_video(spec):                  # a .mov / .mp4: its PNG frames (made once, next to it)
+            home = os.path.dirname(os.path.abspath(spec.strip().strip('"')))
+            spec = video.converted(spec) or video.convert(spec, cancel=self._cancel, log=log)
+        src = seq.find_sequence(spec)
         self.full_range = (src.numbers[0], src.numbers[-1]) if len(src) else (0, 0)   # the whole plate
         self.seq = src.subset(settings.first, settings.last)
         if not len(self.seq):
             raise ValueError("no frames in the selected range")
         self.name = settings.name or self.seq.name
-        self.out = settings.output_dir or os.path.join(os.path.dirname(self.seq.path(0)), "aovs_" + self.name)
+        self.out = settings.output_dir or os.path.join(home or os.path.dirname(self.seq.path(0)), "aovs_" + self.name)
         self.cache = os.path.join(self.out, "_cache")
         self.prev = os.path.join(self.out, "_preview")
         os.makedirs(self.cache, exist_ok=True)
@@ -119,7 +146,7 @@ class Job(object):
 
     # ------------------------------------------------------------------ helpers
     def frame_label(self, i):
-        return "%04d" % self.seq.numbers[i]
+        return "%0*d" % (self.seq.pad, self.seq.numbers[i])         # the plate's own padding
 
     def cpath(self, step, i, ext):
         return os.path.join(self.cache, step, "%05d.%s" % (i, ext))
@@ -292,14 +319,28 @@ class Job(object):
             "plate": True,
             "seg": sap and (normals or people_alpha or self._faces_on()),
             "crops": sap and (normals or (alpha and s.alpha_source == "matting")),   # matting reuses the crop boxes
-            "moge": normals or depth,                                     # depth: P needs MoGe's camera
+            "moge": normals or (depth and self._depth_needs_moge()),
             "merge": normals,
             "stabilize": normals,
             "depth": depth,
             "alpha": alpha,
             "albedo": s.albedo_enabled,
+            "camera": depth and s.camera_enabled,                         # the camera goes with depth / P
             "write": normals or alpha or depth or s.albedo_enabled,
         }[name]
+
+    def _depth_needs_moge(self):
+        """MoGe for the depth pass only when something else cannot give what it gives:
+        DVD is relative (MoGe's metres scale it); VDA has no lens of its own (MoGe's field of view
+        makes P) unless the camera (Depth Anything 3) or a field of view you typed gives it.
+        Depth Pro 2 has both: metres and its own focal."""
+        s = self.s
+        src = getattr(s, "depth_source", "vda")
+        if src == "dvd":
+            return True
+        if src == "depthpro2":
+            return bool(s.comparison_layers)
+        return not s.camera_enabled and s.fov_x <= 0 or bool(s.comparison_layers)
 
     def only_objects(self):
         """the segmentation is done and holds only objects (houses, cars...): no Sapiens step at all"""
@@ -347,6 +388,8 @@ class Job(object):
         vals = {k: getattr(self.s, k, None) for k in deps}
         # the upstream run id (not only its settings): re-running a step makes everything after it stale
         ups_h = {u: self._read_done(u).get("run") for u in ups}
+        for k in _unused(name, self.s):            # settings of the models you did not pick (old caches stay valid)
+            vals.pop(k, None)
         if name == "people":                      # your click fixes change what SAM3 has to do
             e = self.people_edits()
             vals["keys"] = e.get("keys", [])
@@ -485,7 +528,6 @@ class Job(object):
         frame + every keyframe you clicked (Sammie-Roto style)."""
         import cv2
         from .models.sam3 import work_size
-        from .models import sam2 as S2
         from .stages import people as PP
         H, W = self.plate(0).shape[:2]
         w, h = work_size(W, H)
@@ -520,7 +562,9 @@ class Job(object):
                 del m
             del frames
         self.check()
-        v = S2.SAM2Video(frames_dir, log=self.log)  # 2. SAM 2.1: starts + your keyframes, then propagate
+        from .models import tracker as TR
+        v = TR.open_video(self.s, frames_dir, log=self.log)  # 2. SAM 2.1 / 3.1: starts + your keyframes, then propagate
+        tname = "SAM 3.1" if v.__class__.__name__ == "SAM31Video" else "SAM 2.1"
         try:
             for f, k, mk in starts:
                 v.add_mask(f, k, mk)
@@ -528,9 +572,9 @@ class Job(object):
                 f, k = int(key["frame"]), int(key["target"])
                 if 0 <= f < self.n and k > 0:
                     v.set_key(f, k, self.key_base(key, h, w), PP.scaled_points(key, scale))
-            self.log("[people] SAM 2.1: %d person(s), %d keyframe(s), following them through the shot"
-                     % (len(v.objects()), len(keys)))
-            self.detail("Following everyone through the shot (SAM 2.1)")
+            self.log("[people] %s: %d person(s), %d keyframe(s), following them through the shot"
+                     % (tname, len(v.objects()), len(keys)))
+            self.detail("Following everyone through the shot (%s)" % tname)
             off = self.n // 2 if auto else 0
             out = v.propagate(progress=lambda a, b: self.progress("people", off + int(a * (self.n - off) / max(b, 1)),
                                                                   self.n), check=self.check)
@@ -708,16 +752,38 @@ class Job(object):
                                   ", %d restart(s)" % restarts if restarts else ""))
         return {"resolution_level": level, "refine_steps": steps}
 
+    def _moge_fov(self, m, level, steps, samples=9):
+        """FOV 'auto': MoGe guesses the lens on a few frames spread over the shot, and the median is used
+        for every frame. One lens for the whole shot: P does not breathe from frame to frame."""
+        f = os.path.join(self.cache, "moge", "_fov_auto.json")
+        if os.path.isfile(f):
+            with open(f) as fh:
+                return json.load(fh)["fov_x"]
+        idx = sorted(set(int(round(k)) for k in np.linspace(0, self.n - 1, min(samples, self.n))))
+        fovs = []
+        for i in idx:
+            self.check()
+            K = m.infer(self.plate(i), level, 0.0, steps)["intrinsics"]
+            fovs.append(math.degrees(2 * math.atan(0.5 / float(K[0, 0]))))
+        fov = float(np.median(fovs))
+        self.log("[moge] field of view found on %d frames: %.1f deg (%.1f to %.1f), used for the whole shot"
+                 % (len(fovs), fov, min(fovs), max(fovs)))
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        with open(f, "w") as fh:
+            json.dump({"fov_x": fov, "samples": fovs}, fh)
+        return fov
+
     def _moge_frames(self, start, level, steps):
         """Frames start..n with one MoGe, written to the cache as they come."""
         from .models.moge import MoGe, CV_TO_GL, stats_text
         s = self.s
         m = MoGe(s.moge_model, log=self.log)
         try:
+            fov = s.fov_x if s.fov_x > 0 else self._moge_fov(m, level, steps)
             for i in range(start, self.n):
                 self.check()
                 try:
-                    r = m.infer(self.plate(i), level, s.fov_x, steps)
+                    r = m.infer(self.plate(i), level, fov, steps)
                 except Exception as e:
                     self.log("[moge] frame %d: %s | %s | GPU %s" % (i, str(e).splitlines()[0], stats_text(), vram_text()))
                     raise
@@ -732,6 +798,11 @@ class Job(object):
 
     def step_depth(self):
         s = self.s
+        src = getattr(s, "depth_source", "vda")
+        if src == "depthpro2":
+            return self._depth_depthpro2()
+        if src == "dvd":
+            return self._depth_dvd()
         from .models.vda import VDA
         m = VDA(s.vda_model, log=self.log)
         frames = np.stack([self.plate(i) for i in range(self.n)])
@@ -743,6 +814,60 @@ class Job(object):
             np.save(self.cpath("depth", i, "npy"), d[i].astype(np.float32))
             self.preview("depth", i, D.depth_u8(d[i]))
         return {"source": "vda", "res": list(d.shape[1:])}
+
+    def _depth_depthpro2(self):
+        s = self.s
+        from .models.depthpro2 import DepthPro2
+        m = DepthPro2(s.depthpro2_size, log=self.log)
+        frames = np.stack([self.plate(i) for i in range(self.n)])
+        self.check()
+        self.detail("Depth Pro 2 %s" % s.depthpro2_size.upper())
+        d, focal = m.infer(frames, s.depthpro2_max_res, s.depthpro2_window, s.depthpro2_overlap, s.fov_x,
+                           progress=lambda a, b: self.progress("depth", a, b))
+        del m, frames
+        for i in range(self.n):
+            np.save(self.cpath("depth", i, "npy"), d[i].astype(np.float32))
+            self.preview("depth", i, D.depth_u8(d[i]))
+        self.log("[depth] Depth Pro 2 %s, focal %s px" % (s.depthpro2_size.upper(), "%.0f" % focal if focal else "?"))
+        return {"source": "depthpro2", "res": list(d.shape[1:]), "focal_px": focal}
+
+    def _depth_dvd(self):
+        """DVD: relative depth (normalised disparity), brought to MoGe's metres when the EXRs are written"""
+        s = self.s
+        from .models.dvd import DVD
+        m = DVD(log=self.log)
+        frames = np.stack([self.plate(i) for i in range(self.n)])
+        self.check()
+        self.detail("DVD: %d frames per window" % s.dvd_window)
+        disp = m.infer(frames, s.dvd_size, s.dvd_window, s.dvd_overlap,
+                       progress=lambda a, b: self.progress("depth", a, b), check=self.check)
+        del m, frames
+        for i in range(self.n):
+            np.save(self.cpath("depth", i, "npy"), disp[i].astype(np.float32))
+            self.preview("depth", i, D.gray_u8(disp[i], *np.percentile(disp[i], (1, 99))))
+        return {"source": "dvd", "kind": "disparity", "res": list(disp.shape[1:])}
+
+    def _disp_to_metres(self):
+        """scale + shift that turn DVD's disparity into 1 / MoGe depth (least squares on a few frames,
+        the worst 10% left out)"""
+        xs, ys = [], []
+        for i in np.linspace(0, self.n - 1, min(self.n, 12)).astype(int):
+            z = np.load(self.cpath("moge", i, "npz"))["depth"].astype(np.float32)
+            d = _resize(np.load(self.cpath("depth", i, "npy")), *z.shape[:2])
+            ok = np.isfinite(z) & (z > 0) & np.isfinite(d)
+            idx = np.flatnonzero(ok)
+            if idx.size > 20000:
+                idx = idx[:: idx.size // 20000]
+            xs.append(d.ravel()[idx])
+            ys.append(1.0 / z.ravel()[idx])
+        x, y = np.concatenate(xs), np.concatenate(ys)
+        if x.size < 100:
+            return 1.0, 0.0
+        A = np.stack([x, np.ones_like(x)], 1)
+        a, b = np.linalg.lstsq(A, y, rcond=None)[0]
+        keep = np.abs(A @ (a, b) - y) <= np.quantile(np.abs(A @ (a, b) - y), 0.9)
+        a, b = np.linalg.lstsq(A[keep], y[keep], rcond=None)[0]
+        return float(a), float(b)
 
     def step_alpha(self):
         s = self.s
@@ -789,17 +914,19 @@ class Job(object):
         """Foreground: LTX Alpha Gen on the whole frame. It decides by itself what the foreground is
         (no prompt, no mask: that is how the model works), so the selection is not used here."""
         import cv2
-        from .models.ltx_alpha import LTXAlpha, chunks_with_overlap
+        from .models.ltx_alpha import LTXAlpha, windows, crossfade
         s = self.s
         H, W = self.plate(0).shape[:2]
         canvas = np.zeros((self.n, H, W), np.float16)
-        jobs = chunks_with_overlap(self.n, max(1, s.ltx_chunk), max(0, s.ltx_overlap))
+        # windows of 8n+1 frames (what LTX takes) that share ltx_overlap frames, cross-faded
+        jobs = [(lo, hi) for lo, hi in windows(self.n, s.ltx_chunk, s.ltx_overlap, rule=8)]
+        prev_hi = 0
         self.progress("alpha", 0, self.n)
         m = None                                      # LTX (~38 GB) is only loaded if a chunk is missing
         try:
-            for ji, (lo, hi, k0, k1) in enumerate(jobs):
+            for ji, (lo, hi) in enumerate(jobs):
                 self.check()
-                label = "(frames %s-%s)" % (self.frame_label(k0), self.frame_label(k1 - 1))
+                label = "piece %d of %d, frames %s-%s" % (ji + 1, len(jobs), self.frame_label(lo), self.frame_label(hi - 1))
                 # finished LTX chunks are kept outside the step folder: a crash or a Cancel later in
                 # the step does not throw away 10 minutes of diffusion
                 key = _hash({"ltx": {k: getattr(s, k) for k in ("ltx_unet", "ltx_lora", "ltx_seed", "ltx_fps",
@@ -817,11 +944,13 @@ class Job(object):
                                 progress=lambda f: self.progress("alpha", int(self.n * (ji + f) / len(jobs)), self.n))
                     os.makedirs(os.path.dirname(kept), exist_ok=True)
                     np.save(kept, a.astype(np.float16))
-                for i in range(k0, k1):
+                for i in range(lo, hi):
                     ai = a[i - lo]
                     if ai.shape != (H, W):
                         ai = cv2.resize(ai, (W, H), interpolation=cv2.INTER_LINEAR)
-                    canvas[i] = ai.astype(np.float16)
+                    w = crossfade(lo, hi, prev_hi, i)
+                    canvas[i] = (ai if w >= 1 else canvas[i].astype(np.float32) * (1 - w) + ai * w).astype(np.float16)
+                prev_hi = hi
                 self.progress("alpha", int(self.n * (ji + 1) / len(jobs)), self.n)
         finally:
             if m is not None:
@@ -1184,29 +1313,108 @@ class Job(object):
                                   cancel=self._cancel, log=self.log)
 
     def exr_path(self, i):
-        return os.path.join(self.out, "%s_aovs.%s.exr" % (self.name, self.frame_label(i)))
+        return self.frame_pattern(hashes=False) % self.seq.numbers[i]
+
+    def step_camera(self):
+        """Depth Anything 3: the camera of the shot (layout camera, world P, point cloud)"""
+        from .models import da3_camera as CAM
+        s = self.s
+        paths = [self.cpath("plate", i, "png") for i in range(self.n)]
+        r = CAM.run(paths, res=s.camera_res, ray_pose=s.camera_ray, max_frames=s.camera_max_frames,
+                    log=self.log, check=self.check)
+        dep = r["depth"]
+        step = max(1, dep.shape[2] // 256)       # keyframe depths kept small: only used for the scale
+        np.savez(os.path.join(self.cache, "camera", "camera.npz"), c2w=r["c2w"], fx=r["fx"], fy=r["fy"],
+                 cx=r["cx"], cy=r["cy"], kf=r["kf"], depth=dep[:, ::step, ::step].astype(np.float16))
+        fov = math.degrees(2 * math.atan(0.5 / float(np.median(r["fx"]))))
+        self.log("[camera] %d cameras, field of view %.1f deg" % (self.n, fov))
+        self.progress("camera", self.n, self.n)
+        return {"fov_x": fov}
+
+    def camera(self):
+        """the DA3 camera brought to the depth's metres: c2w (Nuke axes), fx/fy/cx/cy (fraction of W/H)"""
+        if getattr(self, "_cam", None) is not None:
+            return self._cam
+        from .models import da3_camera as CAM
+        c = np.load(os.path.join(self.cache, "camera", "camera.npz"))
+        # one scale for the shot: DA3's depth -> the depth pass (median ratio on the keyframes)
+        ratios = []
+        for j, i in enumerate(c["kf"][:: max(1, len(c["kf"]) // 16)]):
+            k = int(np.flatnonzero(c["kf"] == i)[0])
+            dd = c["depth"][k].astype(np.float32)
+            ours = self._depth_metres(int(i), *dd.shape)
+            ok = (dd > 0) & (ours > 0) & np.isfinite(ours)
+            if ok.sum() > 100:
+                ratios.append(np.median(ours[ok] / dd[ok]))
+        scale = float(np.median(ratios)) if ratios else 1.0
+        c2w = CAM.to_nuke(c["c2w"])
+        c2w[:, :3, 3] *= scale
+        self._cam = dict(c2w=c2w, fx=c["fx"], fy=c["fy"], cx=c["cx"], cy=c["cy"], scale=scale)
+        self.log("[write] camera scale: %.4f (DA3 units -> depth metres)" % scale)
+        return self._cam
+
+    def _depth_metres(self, i, H, W):
+        """the depth pass of frame i, in metres, at H x W (0 where unknown)"""
+        d = _resize(np.load(self.cpath("depth", i, "npy")), H, W)
+        if self._read_done("depth").get("kind") == "disparity":
+            da, db = self._dvd_ab
+            inv = da * d + db
+            d = np.where(inv > 1e-6, 1.0 / np.maximum(inv, 1e-6), 0.0)
+        return np.where(np.isfinite(d) & (d > 0), d, 0.0).astype(np.float32)
+
+    def _lens(self, i, W, H, cam, g):
+        """fx, fy, cx, cy in pixels for P"""
+        s = self.s
+        if cam is not None:
+            return tuple(float(cam[k][i]) * (W if k in ("fx", "cx") else H) for k in ("fx", "fy", "cx", "cy"))
+        if s.fov_x > 0:
+            f = 0.5 * W / math.tan(math.radians(s.fov_x) / 2)
+            return f, f, W / 2.0, H / 2.0
+        done = self._read_done("depth")
+        if done.get("source") == "depthpro2" and done.get("focal_px"):
+            f = float(done["focal_px"]) * W / float(done["res"][1])      # its focal is for the depth's width
+            return f, f, W / 2.0, H / 2.0
+        K = g["intrinsics"]
+        return float(K[0, 0]) * W, float(K[1, 1]) * H, float(K[0, 2]) * W, float(K[1, 2]) * H
+
+    def frame_pattern(self, hashes=True):
+        pad = self.seq.pad
+        return os.path.join(self.out, "%s_aovs.%s.exr" % (self.name, "#" * pad if hashes else "%%0%dd" % pad))
 
     def step_write(self):
+        import concurrent.futures as cf
         s = self.s
         npt = HALF if s.half_float else FLOAT
         normals, depth, alpha, albedo = s.normals_enabled, s.depth_enabled, s.alpha_enabled, s.albedo_enabled
+        cam_on = depth and s.camera_enabled
         moge_on = self.needed("moge")
         signs = self._read_done("merge").get("axis_signs") if normals else None
-        uu = vv = None
-        for i in range(self.n):
-            self.check()
+        disp = depth and self._read_done("depth").get("kind") == "disparity"
+        if disp:                                  # DVD: relative -> metres, one scale + shift for the shot
+            self._dvd_ab = self._disp_to_metres()
+            self.log("[write] DVD depth brought to MoGe's metres (1/z = %.4f x disp + %.4f)" % self._dvd_ab)
+        cam = self.camera() if cam_on else None
+        names, objs = {}, []
+        if self.people_on():                      # people.id value -> the name you gave them
+            e = self.people_edits()
+            gone = set(int(x) for x in e.get("removed", []))
+            names = {k: v for k, v in e.get("names", {}).items()
+                     if v and int(k) not in gone and k not in e.get("same", {})}
+            objs = sorted(self.object_ids())
+        numbers = self._read_done("alpha").get("numbers", []) if alpha else []
+        H0, W0 = self.plate(0).shape[:2]
+        grid = {}
+        cloud = ([], []) if cam_on else None
+        cloud_every = max(1, self.n // 40)
+
+        def frame(i):
             H, W = self.plate(i).shape[:2]
             ch = {}
             attrs = {"pta/source": "PlateToAOVs", "pta/frame": float(self.seq.numbers[i])}
-            if self.people_on():                  # people.id value -> the name you gave them
-                e = self.people_edits()
-                names = {k: v for k, v in e.get("names", {}).items()
-                         if v and int(k) not in set(int(x) for x in e.get("removed", [])) and k not in e.get("same", {})}
-                if names:
-                    attrs["people/names"] = json.dumps(names, sort_keys=True)
-                objs = sorted(self.object_ids())
-                if objs:
-                    attrs["people/objects"] = ",".join(str(k) for k in objs)
+            if names:
+                attrs["people/names"] = json.dumps(names, sort_keys=True)
+            if objs:
+                attrs["people/objects"] = ",".join(str(k) for k in objs)
 
             def put(layer, a, pt=npt):
                 if a.ndim == 2:
@@ -1221,27 +1429,44 @@ class Job(object):
                 if s.comparison_layers:
                     put("Nraw", np.load(self.cpath("merge", i, "npy")).astype(np.float32))
                     put("Nmoge", g["normal"].astype(np.float32))
+            if s.write_rgba:                      # the plate itself: the EXR shows something when opened
+                rgb = self.plate(i).astype(np.float32) / 255.0
+                for k, c in enumerate("RGB"):
+                    ch[c] = (rgb[..., k], HALF)
             if depth:
-                z_m = g["depth"].astype(np.float32)
-                valid = np.isfinite(z_m) & (z_m > 0)
-                z_m = np.where(valid, z_m, 0.0).astype(np.float32)
-                d = _resize(np.load(self.cpath("depth", i, "npy")), H, W)
-                dvalid = np.isfinite(d) & (d > 0)
-                d = np.where(dvalid, d, 0.0).astype(np.float32)
+                d = self._depth_metres(i, H, W)
                 ch["depth.Z"] = (d, FLOAT)
-                if s.comparison_layers:
-                    ch["depth_moge.Z"] = (z_m, FLOAT)
-                    ch["moge_valid.A"] = ((g["mask"].astype(np.float32) * valid * dvalid), npt)
-                both = (d > 0) & (z_m > 0)
-                if both.any():
-                    attrs["depth/vda_over_moge"] = float(np.median(d[both] / z_m[both]))
-                # P: pinhole unprojection with MoGe's (fixed-FOV) intrinsics, OpenCV -> Nuke
-                K = g["intrinsics"]
-                fx, fy, cx, cy = float(K[0, 0]) * W, float(K[1, 1]) * H, float(K[0, 2]) * W, float(K[1, 2]) * H
-                if uu is None:
-                    uu, vv = np.meshgrid(np.arange(W, dtype=np.float32) + 0.5, np.arange(H, dtype=np.float32) + 0.5)
+                if g is not None:
+                    z_m = g["depth"].astype(np.float32)
+                    valid = np.isfinite(z_m) & (z_m > 0)
+                    z_m = np.where(valid, z_m, 0.0).astype(np.float32)
+                    if s.comparison_layers:
+                        ch["depth_moge.Z"] = (z_m, FLOAT)
+                        ch["moge_valid.A"] = ((g["mask"].astype(np.float32) * valid * (d > 0)), npt)
+                    both = (d > 0) & (z_m > 0)
+                    if both.any():
+                        attrs["depth/vda_over_moge"] = float(np.median(d[both] / z_m[both]))
+                # P: pinhole unprojection, OpenCV -> Nuke, with the lens of (first found): the camera
+                # (P and the camera agree), the field of view you typed, Depth Pro 2's own focal, MoGe's
+                fx, fy, cx, cy = self._lens(i, W, H, cam, g)
+                if (H, W) not in grid:
+                    grid[(H, W)] = np.meshgrid(np.arange(W, dtype=np.float32) + 0.5, np.arange(H, dtype=np.float32) + 0.5)
+                uu, vv = grid[(H, W)]
                 P = np.stack(((uu - cx) / fx * d, (vv - cy) / fy * d, d), -1) * np.array([1, -1, -1], np.float32)
                 put("P", P, FLOAT)
+                if cam is not None:               # world position: the same point keeps its value in every frame
+                    M = cam["c2w"][i].astype(np.float32)
+                    Pw = P @ M[:3, :3].T + M[:3, 3]
+                    Pw[d <= 0] = 0
+                    put("Pworld", Pw, FLOAT)
+                    if i % cloud_every == 0:
+                        st = max(2, W // 320)
+                        sel = (d[::st, ::st] > 0)
+                        cloud[0].append(Pw[::st, ::st][sel])
+                        cloud[1].append(self.plate(i)[::st, ::st][sel])
+                    attrs["camera/focal_px"] = fx
+            if depth:
+                attrs["camera/fov_x"] = math.degrees(2 * math.atan(0.5 * W / fx))
             if g is not None:
                 K = g["intrinsics"]
                 attrs["moge/fov_x"] = math.degrees(2 * math.atan(0.5 / float(K[0, 0])))
@@ -1249,7 +1474,7 @@ class Job(object):
                 attrs["moge/focal_px"] = float(K[0, 0]) * W
             if alpha:
                 ch["A"] = (_resize(self.alpha(i), H, W).clip(0, 1).astype(np.float32), npt)
-                for k in self._read_done("alpha").get("numbers", []):     # Selection: one alpha per number
+                for k in numbers:                 # Selection: one alpha per number
                     ak = self.number_alpha(i, k, H, W)
                     if ak is not None:
                         ch["alpha_%d.A" % k] = (ak.clip(0, 1).astype(np.float32), npt)
@@ -1265,8 +1490,91 @@ class Job(object):
             if normals:
                 attrs["detail/stabilize_radius"] = float(s.stab_radius)
             write_exr(self.exr_path(i), ch, attrs)
-            self.progress("write", i + 1, self.n)
-        self.log("[write] %d EXR: %s" % (self.n, self.exr_path(0).replace(self.frame_label(0), "####")))
+            return sorted(set(k.rsplit(".", 1)[0] if "." in k else "rgba" for k in ch))
+
+        # frames written side by side: zlib lets go of the GIL, the cores share the compression
+        workers = max(1, min(8, (os.cpu_count() or 2) - 1, s.write_threads or 99))
+        layers = []
+        with cf.ThreadPoolExecutor(workers) as pool:
+            todo = {pool.submit(frame, i): i for i in range(self.n)}
+            done = 0
+            try:
+                for f in cf.as_completed(todo):
+                    layers = f.result() or layers
+                    done += 1
+                    self.progress("write", done, self.n)
+                    self.check()
+            except BaseException:
+                for f in todo:
+                    f.cancel()
+                raise
+        self.log("[write] %d EXR (%d at a time): %s" % (self.n, workers, self.frame_pattern()))
+        cam_nk = ""
+        if cam_on:
+            from .models import da3_camera as CAM
+            hap = float(s.camera_filmback)
+            focal = cam["fx"] * hap
+            vap = hap * H0 / W0
+            cam_nk = CAM.nuke_camera("Camera_DA3", self.seq.numbers[0], cam["c2w"], focal, hap, vap, 330, -60)
+            with open(os.path.join(self.out, "%s_camera.nk" % self.name), "w") as f:
+                f.write(cam_nk)
+            if cloud and cloud[0]:
+                pts, cols = np.concatenate(cloud[0]), np.concatenate(cloud[1])
+                CAM.write_ply(os.path.join(self.out, "%s_points.ply" % self.name), pts, cols)
+                self.log("[write] camera (%s_camera.nk) and %d points (%s_points.ply)" % (self.name, len(pts), self.name))
+        self._write_nuke_script(layers, cam_nk)
+
+    def _write_nuke_script(self, layers, cam_nk=""):
+        """<name>_aovs.nk, laid out like a comp TD would: a backdrop with the shot name, the Read (raw data),
+        a line of Dots under it and one Shuffle per pass hanging from each, named after the pass; the
+        camera beside it. File > Open, or drag it into a script (Import)."""
+        first, last = self.seq.numbers[0], self.seq.numbers[-1]
+        H, W = self.plate(0).shape[:2]
+        tag = re.sub(r"\W", "_", self.name)
+        order = ["rgba", "N", "depth", "P", "Pworld", "albedo", "albedo_raw", "people"]
+        shown = [l for l in order if l in layers and l != "rgba"]
+        if self.s.alpha_enabled:                  # the root A: shown white on black (rgba from the alpha)
+            shown.insert(0, "alpha")
+        shown += sorted(l for l in layers if l.startswith("alpha_"))
+        notes = {"N": "normals, camera space", "depth": "metres from the camera", "P": "position, camera space",
+                 "Pworld": "position, world (DA3 camera)", "albedo": "albedo", "people": "person number",
+                 "alpha": "matte"}
+        step, x0, y_read, y_dot, y_shuf = 140, 0, -420, -260, -180
+        width = max(1, len(shown)) * step + (260 if cam_nk else 60)
+        out = ["#! PlateToAOVs %s\nversion 13.0\n" % _version(),
+               "BackdropNode {\n inputs 0\n name Backdrop_%s\n tile_color 0x2b3440ff\n"
+               " label \"<center><b>%s</b>\\nPlateToAOVs %s  \u00b7  %d-%d\"\n note_font_size 22\n"
+               " xpos %d\n ypos %d\n bdwidth %d\n bdheight %d\n}\n"
+               % (tag, self.name, _version(), first, last, x0 - 60, y_read - 120, width, (y_shuf - y_read) + 220),
+               "Read {\n inputs 0\n file \"%s\"\n format \"%d %d 0 0 %d %d 1 \"\n first %d\n last %d\n"
+               " origfirst %d\n origlast %d\n origset true\n raw true\n on_error black\n name Read_AOVs\n"
+               " label \"%s\"\n xpos %d\n ypos %d\n}\n" % (self.frame_pattern().replace("\\", "/"), W, H, W, H,
+                                                         first, last, first, last, tag, x0, y_read)]
+        # Dot under the Read, then a row of Dots, each feeding the Shuffle under it
+        prev = None
+        for k, layer in enumerate(shown):
+            var = "Npta%03d" % k
+            if prev:
+                out.append("push $%s\n" % prev)
+            out.append("Dot {\n name Dot_%s\n xpos %d\n ypos %d\n}\n" % (layer, x0 + 34 + k * step, y_dot))
+            out.append("set %s [stack 0]\n" % var)
+            if layer == "alpha":
+                body = " in rgba\n red alpha\n green alpha\n blue alpha\n alpha alpha\n"
+            else:
+                body = " in %s\n" % layer
+            out.append("Shuffle {\n%s name %s\n label \"%s\"\n xpos %d\n ypos %d\n}\n"
+                       % (body, layer, notes.get(layer, ""), x0 + k * step, y_shuf))
+            prev = var
+        if cam_nk:
+            cam = re.sub(r" xpos -?\d+\n ypos -?\d+\n", " xpos %d\n ypos %d\n" % (x0 + len(shown) * step + 40, y_read),
+                         cam_nk)
+            out.append(cam)
+        with open(os.path.join(self.out, "%s_aovs.nk" % self.name), "w") as f:
+            f.write("".join(out))
+
+def _version():
+    from . import __version__
+    return __version__
 
 
 def _resize(a, H, W):

@@ -35,7 +35,6 @@ def main(argv=None):
         from . import pipeline as P
         from .io import sequence as seq
         from .stages import people as PP
-        from .models import sam2 as S2
         from .models.sam3 import work_size
         s = Settings.from_dict(req["settings"])
         job = P.Job(s, log=lambda m: send(t="log", m=m))
@@ -43,7 +42,8 @@ def main(argv=None):
         w, h = work_size(W, H)
         people_fresh = job.is_fresh("people")
         frames_dir = job.people_frames_dir()
-        v = S2.SAM2Video(frames_dir, log=lambda m: send(t="log", m=m))
+        from .models import tracker as TR
+        v = TR.open_video(s, frames_dir, log=lambda m: send(t="log", m=m))
         out_dir = os.path.join(job.cache, "people_preview")
         os.makedirs(out_dir, exist_ok=True)
     except Exception as e:

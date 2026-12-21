@@ -46,6 +46,16 @@ class Sequence(object):
     def path(self, i):
         return self.frames[i][1]
 
+    @property
+    def pad(self):
+        """digits of the frame numbers in the file names (00086400 -> 8); outputs keep the same"""
+        lens = []
+        for _, p in self.frames[:50]:
+            m = _NUM.match(os.path.basename(p))
+            if m:
+                lens.append(len(m.group(2)))
+        return min(lens) if lens else 4
+
     def subset(self, first=0, last=0):
         if not first and not last:
             return self
@@ -101,6 +111,8 @@ def _clean_name(pre):
 def read_float(path):
     """-> (H, W, 3) float32, values as stored in the file (8/16-bit scaled to 0..1)."""
     img = cv2.imread(path, cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH | cv2.IMREAD_ANYCOLOR)
+    if img is None and path.lower().endswith(".exr"):
+        return _read_exr(path)       # layers (beauty.R, rgba.red...), multi-part, compressions OpenCV lacks
     if img is None:
         raise IOError("cannot read %s" % path)
     if img.ndim == 2:
@@ -113,6 +125,55 @@ def read_float(path):
     else:
         img = img.astype(np.float32)
     return np.ascontiguousarray(img)
+
+
+def _read_exr(path):
+    """EXR that OpenCV can't open -> (H, W, 3) float32 RGB, cropped to the display window."""
+    try:
+        import OpenEXR
+    except ImportError:
+        raise IOError("cannot read %s: OpenCV can't open this EXR; run setup.bat again "
+                      "(it installs OpenEXR) or write the plate as a plain RGB EXR" % path)
+    with OpenEXR.File(path, separate_channels=True) as f:
+        parts = f.parts
+        for part in parts:
+            ch = part.channels
+            names = list(ch)
+            rgb = None
+            for lay in ["", "rgba", "rgb", "beauty", "Ci", "RGBA", "main"] + sorted(
+                    {n.rsplit(".", 1)[0] for n in names if "." in n}):
+                for trip in (("R", "G", "B"), ("r", "g", "b"), ("red", "green", "blue")):
+                    cn = [(lay + "." if lay else "") + c for c in trip]
+                    if all(c in ch for c in cn):
+                        rgb = cn
+                        break
+                if rgb:
+                    break
+            if rgb is None:
+                for y in ("Y", "y", "A", "a"):
+                    if y in ch:
+                        rgb = [y] * 3
+                        break
+            if rgb is None:
+                continue
+            img = np.stack([np.asarray(ch[c].pixels, np.float32) for c in rgb], -1)
+            h = part.header
+            dw, dp = h["dataWindow"], h.get("displayWindow", h["dataWindow"])
+            (x0, y0), (x1, y1) = dw
+            (X0, Y0), (X1, Y1) = dp
+            W, H = int(X1 - X0 + 1), int(Y1 - Y0 + 1)
+            if (x0, y0, x1, y1) == (X0, Y0, X1, Y1):
+                return np.ascontiguousarray(img)
+            out = np.zeros((H, W, 3), np.float32)        # overscan or a smaller data window
+            ox, oy = int(x0 - X0), int(y0 - Y0)
+            sx, sy, dx, dy = max(0, -ox), max(0, -oy), max(0, ox), max(0, oy)
+            cw = min(img.shape[1] - sx, W - dx)
+            chh = min(img.shape[0] - sy, H - dy)
+            if cw > 0 and chh > 0:
+                out[dy:dy + chh, dx:dx + cw] = img[sy:sy + chh, sx:sx + cw]
+            return out
+        names = [n for p in parts for n in p.channels]
+    raise IOError("cannot read %s: no RGB channels (has %s)" % (path, ", ".join(names[:12])))
 
 
 def linear_to_srgb(x):

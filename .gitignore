@@ -3,7 +3,7 @@
 /vendor/
 /models/
 /config.json
-/constraints.txt
+/install/constraints.txt
 *.lnk
 
 # Python

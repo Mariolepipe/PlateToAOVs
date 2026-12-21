@@ -20,6 +20,8 @@ def groups(s=None):
     """[{key, title, why, size, gated, licenses: [(name, url)], files: [names], needed: bool}]"""
     s = s or config.Settings()
     ltx_on = s.alpha_enabled and s.alpha_source == "ltx"
+    dsrc = getattr(s, "depth_source", "vda")
+    dp2 = getattr(s, "depthpro2_size", "l")
     return [
         dict(key="people", title="Segmentation: SAM 3.1 + SAM 2.1", why="SAM 3.1 finds what you type, SAM 2.1 follows your clicks",
              size="2.6 GB", gated=False, needed=bool(s.people_enabled),   # Comfy-Org/sam3.1: no login needed
@@ -33,7 +35,7 @@ def groups(s=None):
              licenses=[("Sapiens2", "https://huggingface.co/facebook"), ("MoGe", "https://huggingface.co/Comfy-Org/MoGe")],
              files=[_sapiens("seg", s.seg_size), _sapiens("normal", s.sapiens_size), s.moge_model]),
         dict(key="depth", title="Depth and position", why="Video Depth Anything, metric",
-             size="1.5 GB", gated=False, needed=bool(s.depth_enabled),
+             size="1.5 GB", gated=False, needed=bool(s.depth_enabled and dsrc == "vda"),
              licenses=[("Video Depth Anything", "https://huggingface.co/depth-anything/Metric-Video-Depth-Anything-Large")],
              files=[s.vda_model]),
         dict(key="matanyone", title="Alpha: Selection (MatAnyone 2)", why="the alpha of each number you selected",
@@ -50,7 +52,32 @@ def groups(s=None):
              needed=bool(s.albedo_enabled and s.albedo_source == "cosmos" and s.cosmos_backend == "native"),
              licenses=[("Cosmos DiffusionRenderer", "https://huggingface.co/nvidia/Diffusion_Renderer_Inverse_Cosmos_7B")],
              files=["cosmos"]),
+        # ---- optional newer models (version 1.2): only needed when you pick them ----
+        dict(key="depthpro2", title="Depth: Depth Pro 2 (new)", why="Apple, Nov. 2026: sharper edges, steady in time",
+             size={"s": "0.2 GB", "b": "0.5 GB", "l": "1.4 GB", "h": "3.6 GB"}.get(dp2, "1.4 GB"), gated=False,
+             needed=bool(s.depth_enabled and dsrc == "depthpro2"),
+             licenses=[("Depth Pro 2 (research, non-commercial)", "https://huggingface.co/apple/DepthPro2")],
+             files=["vendor:depth_pro_2", "depthpro2-%s" % dp2, "depthpro2-fov"]),
+        dict(key="dvd", title="Depth: DVD (new)", why="Wan 2.1 1.3B as a depth model: fine edges, steady in time",
+             size="10 GB", gated=False, needed=bool(s.depth_enabled and dsrc == "dvd"),
+             licenses=[("DVD (CC BY-NC 4.0, non-commercial)", "https://huggingface.co/FayeHongfeiZhang/DVD"),
+                       ("Wan 2.1", "https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B")],
+             files=["vendor:DVD", "dvd_1.1.safetensors", "dvd-wan"]),
+        dict(key="camera", title="Camera: Depth Anything 3 (new)",
+             why="layout camera for Nuke, world P and a point cloud (ray pose, tested against real solves)",
+             size="6 GB", gated=False, needed=bool(s.depth_enabled and getattr(s, "camera_enabled", False)),
+             licenses=[("Depth Anything 3 (CC BY-NC 4.0, non-commercial)",
+                       "https://huggingface.co/depth-anything/DA3NESTED-GIANT-LARGE-1.1")],
+             files=["vendor:DA3", "da3-weights"]),
+        dict(key="tracker31", title="Segmentation: SAM 3.1 tracker (new, experimental)",
+             why="follows everyone in one pass instead of SAM 2.1 (falls back to SAM 2.1 if it fails)",
+             size="3.5 GB", gated=True, needed=bool(s.people_enabled and getattr(s, "tracker", "sam2") == "sam3"),
+             licenses=[("SAM 3.1", "https://huggingface.co/facebook/sam3.1")],
+             files=["vendor:sam3", "sam3.1_multiplex.pt"]),
     ]
+
+
+NEW_KEYS = ("depthpro2", "dvd", "tracker31", "camera")       # shown once at start-up after the update
 
 
 def _cosmos_ok():
@@ -79,6 +106,23 @@ def missing(group, index=None):
     for f in group["files"]:
         if f == "cosmos":
             if not _cosmos_ok():
+                out.append(f)
+        elif f.startswith("vendor:"):
+            from .models import vendor
+            if not vendor.ready(f[7:]):
+                out.append(f)
+        elif f == "dvd-wan":                      # the Wan 2.1 DiT + VAE next to the DVD checkpoint
+            from .models import dvd
+            if not all(os.path.isfile(os.path.join(dvd.wan_dir(), x)) for x in (dvd.WAN_DIT, dvd.WAN_VAE)):
+                out.append(f)
+        elif f == "da3-weights":
+            from .models import da3_camera
+            if not da3_camera.is_downloaded():
+                out.append(f)
+        elif f.startswith("depthpro2-"):          # Apple's file names carry a hash: depthpro2-l-xxxx.pt
+            from .models.depthpro2 import FILES, FOV
+            name = FOV if f == "depthpro2-fov" else FILES.get(f.split("-")[1], f)
+            if name not in index:
                 out.append(f)
         elif f not in index:
             out.append(f)

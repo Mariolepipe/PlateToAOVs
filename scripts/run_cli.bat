@@ -1,9 +1,9 @@
 @echo off
 rem  Batch mode, no window: Find finds the people (no clicks), then every pass that is on.
-rem    run_cli.bat --input "D:\shots\030\plate.####.exr" --colorspace acescg --set alpha_source=matting
-rem    run_cli.bat --list-settings        every setting, with its default
+rem    scripts\run_cli.bat --input "C:\shots\plate.####.exr" --colorspace acescg --set alpha_source=matting
+rem    scripts\run_cli.bat --list-settings        every setting, with its default
 rem  Double-clicked (no arguments): asks for the plate.
-cd /d "%~dp0"
+cd /d "%~dp0.."
 if not exist ".venv\Scripts\python.exe" (
   echo Run setup.bat first.
   pause
@@ -11,8 +11,8 @@ if not exist ".venv\Scripts\python.exe" (
 )
 if not "%~1"=="" goto :run
 echo PlateToAOVs, batch mode ^(no window^). From a terminal:
-echo   run_cli.bat --input "C:\shots\plate.####.exr" --colorspace acescg
-echo   run_cli.bat --list-settings
+echo   scripts\run_cli.bat --input "C:\shots\plate.####.exr" --colorspace acescg
+echo   scripts\run_cli.bat --list-settings
 echo.
 set "PLATE="
 set /p "PLATE=Drag one frame of the plate here, then press Enter: "

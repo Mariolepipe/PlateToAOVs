@@ -30,11 +30,13 @@ class MarigoldIID(object):
         dev = device()
         dtype = torch.float16 if dev.type == "cuda" else torch.float32
         log("loading Marigold IID %s (downloaded on first use)" % variant)
+        from .. import config
+        cache = config.default_download_dir("marigold")       # next to the other models, not ~/.cache on C:
         kw = {"variant": "fp16"} if dtype == torch.float16 else {}
         try:
-            self.pipe = MarigoldIntrinsicsPipeline.from_pretrained(REPOS[variant], torch_dtype=dtype, **kw)
+            self.pipe = MarigoldIntrinsicsPipeline.from_pretrained(REPOS[variant], torch_dtype=dtype, cache_dir=cache, **kw)
         except Exception:
-            self.pipe = MarigoldIntrinsicsPipeline.from_pretrained(REPOS[variant], torch_dtype=dtype)
+            self.pipe = MarigoldIntrinsicsPipeline.from_pretrained(REPOS[variant], torch_dtype=dtype, cache_dir=cache)
         self.pipe.set_progress_bar_config(disable=True)
         self.steps = steps
         self.props = dict(self.pipe.target_properties or {})

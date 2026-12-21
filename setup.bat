@@ -5,6 +5,12 @@ echo === PlateToAOVs setup ===
 echo Needs: Windows, an NVIDIA GPU (24 GB recommended), git, and uv or Python 3.13.
 echo.
 
+rem ---- 0. the app must be closed: Windows locks the files it uses (an update would stop half way)
+set "CVPYD=%~dp0.venv\Lib\site-packages\cv2\cv2.pyd"
+if exist "%CVPYD%" (
+  2>nul (>>"%CVPYD%" call;) || (echo PlateToAOVs is open: close it ^(and its icon next to the clock^), then run setup.bat again. & goto :fail)
+)
+
 rem ---- 1. the app's own Python environment (.venv), with uv inside it for the next steps
 where git >nul 2>&1 || (echo git not found: install it from https://git-scm.com & goto :fail)
 set "PY=%~dp0.venv\Scripts\python.exe"
@@ -39,13 +45,18 @@ echo [3/5] torch 2.12.1 + CUDA 13.0
 set "TORCH_IDX=https://download.pytorch.org/whl/cu130"
 "%UV%" pip install --python "%PY%" torch==2.12.1+cu130 torchvision==0.27.1+cu130 torchaudio==2.11.0+cu130 --index-url %TORCH_IDX% || goto :fail
 rem  pins so that nothing below swaps torch for a CPU build from PyPI
-> constraints.txt echo torch==2.12.1+cu130
->> constraints.txt echo torchvision==0.27.1+cu130
->> constraints.txt echo torchaudio==2.11.0+cu130
-set "PIN=--constraint constraints.txt --extra-index-url %TORCH_IDX% --index-strategy unsafe-best-match"
+> install\constraints.txt echo torch==2.12.1+cu130
+>> install\constraints.txt echo torchvision==0.27.1+cu130
+>> install\constraints.txt echo torchaudio==2.11.0+cu130
+set "PIN=--constraint install\constraints.txt --extra-index-url %TORCH_IDX% --index-strategy unsafe-best-match"
 
 echo [4/5] app + ComfyUI code dependencies
-"%UV%" pip install --python "%PY%" -r requirements.txt %PIN% || goto :fail
+rem  requirements.lock.txt = the versions tested together: a new library release cannot break a fresh install
+if exist install\requirements.lock.txt (
+  "%UV%" pip install --python "%PY%" -r install\requirements.lock.txt %PIN% || goto :fail
+) else (
+  "%UV%" pip install --python "%PY%" -r install\requirements.txt %PIN% || goto :fail
+)
 "%UV%" pip install --python "%PY%" -r "%COMFY%\requirements.txt" %PIN% || goto :fail
 
 echo [5/5] model code into vendor\
@@ -76,10 +87,12 @@ if not exist "vendor\materia\diffusion_renderer_pipeline.py" (
   git clone --depth 1 https://github.com/NicholaiVogel/comfyui-materia.git vendor\materia || goto :fail
 )
 
-"%PY%" -c "import torch, PySide6; print('torch', torch.__version__, 'cuda', torch.cuda.is_available())" || goto :fail
-call make_shortcut.bat
 echo.
-echo Setup OK. Start the app with the PlateToAOVs shortcut ^(Desktop^) or run.bat: it offers to download the models you need.
+echo Checking the install:
+"%PY%" -m pta.selfcheck || goto :fail
+call scripts\make_shortcut.bat
+echo.
+echo Setup OK. Start the app with the PlateToAOVs shortcut ^(on the Desktop and in this folder^): it offers to download the models you need.
 pause
 exit /b 0
 

@@ -3,7 +3,7 @@ import sys
 
 
 def _log_file():
-    """pythonw.exe (run.bat) has no console: what would be printed goes to a log file instead"""
+    """pythonw.exe (the shortcut, scripts\\run.bat) has no console: what would be printed goes to a log file instead"""
     d = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "PlateToAOVs")
     os.makedirs(d, exist_ok=True)
     return os.path.join(d, "pta.log")
@@ -27,7 +27,7 @@ except BaseException:
         from PySide6 import QtWidgets
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
         QtWidgets.QMessageBox.critical(None, "PlateToAOVs", "PTA could not start:\n\n" + text[-2000:]
-                                       + "\n\nrun_debug.bat shows the whole log.")
+                                       + "\n\nscripts\\run_debug.bat shows the whole log.")
     except Exception:
         pass
     code = 1

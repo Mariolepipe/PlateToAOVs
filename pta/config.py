@@ -114,6 +114,9 @@ class Settings:
     people_threshold: float = 0.5      # detection confidence
     people_max: int = 16               # most people followed at once
     people_detect_interval: int = 1    # look for new people every N frames
+    tracker: str = "sam2"              # who follows the people through the shot: sam2 (SAM 2.1) | sam3
+                                       # (SAM 3.1 multiplex tracker, Meta's code, experimental: falls back
+                                       # to SAM 2.1 if it fails)
 
     # ---- people: segmentation + normal crops (Sapiens2) ----
     sapiens_size: str = "1b"           # 0.4b 0.8b 1b 5b (normal model)
@@ -129,7 +132,15 @@ class Settings:
     # ---- background normals / camera (MoGe) ----
     moge_model: str = "moge_3_vitg_fp16.safetensors"
     moge_resolution_level: int = 9
-    fov_x: float = 86.0                # 0 = auto
+    camera_enabled: bool = False       # Depth Anything 3 camera: <name>_camera.nk, Pworld layer, point cloud
+    camera_res: int = 756              # DA3 working size (756 was the most reliable in the tests)
+    camera_ray: bool = True            # DA3 "ray pose" head (better than its camera head in the tests)
+    camera_max_frames: int = 150       # longer shots: keyframes, the frames between are interpolated
+    camera_filmback: float = 36.0      # horizontal film back of the written camera (mm): focal follows
+    write_rgba: bool = False           # also the plate in rgba, so the EXR shows something when opened
+    gpu_preset: str = "24"             # GPU memory: 24 / 16 / 12 / 8 GB, sets the frames per pass (GPU_PRESETS)
+    write_threads: int = 0             # EXRs written at the same time (0 = up to 8, one core left free)
+    fov_x: float = 0.0                 # horizontal FOV in degrees, 0 = auto (MoGe finds it)
     moge_refine_steps: int = 3
 
     # ---- depth (Video Depth Anything, metric) ----
@@ -138,6 +149,15 @@ class Settings:
     vda_input_size: int = 518
     vda_max_res: int = 1280
     vda_fp16: bool = True
+    depth_source: str = "vda"          # vda (Video Depth Anything) | depthpro2 (Apple Depth Pro 2, sharper edges)
+                                       # | dvd (DVD, relative, brought to MoGe's metres)
+    depthpro2_size: str = "l"          # s b l h (h = H+, needs a smaller resolution on 24 GB)
+    depthpro2_max_res: int = 1920      # longest side given to Depth Pro 2 (it works at full resolution)
+    depthpro2_window: int = 16         # frames seen together
+    depthpro2_overlap: int = 4         # frames shared by two windows
+    dvd_size: int = 480                # DVD: short side it works at (480 = the official script; more = finer, slower)
+    dvd_window: int = 81               # DVD: frames seen together (4k+1)
+    dvd_overlap: int = 21              # DVD: frames shared by two windows (scale + shift matched on them)
 
     # ---- temporal stabilization of N (RAFT optical flow) ----
     stab_radius: int = 2
@@ -158,8 +178,8 @@ class Settings:
     ltx_max_width: int = 1920
     ltx_max_height: int = 1088
     ltx_seed: int = 1234
-    ltx_chunk: int = 25
-    ltx_overlap: int = 2
+    ltx_chunk: int = 25                # frames per LTX pass (8n+1)
+    ltx_overlap: int = 8               # frames shared by two passes, cross-faded
     ltx_fps: float = 24.0
 
     # ---- albedo ----
@@ -191,3 +211,40 @@ class Settings:
     def from_dict(cls, d):
         names = {f.name for f in dataclasses.fields(cls)}
         return cls(**{k: v for k, v in d.items() if k in names})
+
+
+# ---- frames per pass for the GPU you have: one choice sets every model's window, at sizes each model takes
+def snap_8n1(n):
+    """LTX, Cosmos: 8n+1 frames"""
+    return max(9, (int(n) - 1) // 8 * 8 + 1)
+
+
+def snap_4n1(n):
+    """Wan / DVD: 4n+1 frames"""
+    return max(5, (int(n) - 1) // 4 * 4 + 1)
+
+
+GPU_PRESETS = {     # frames per pass (and shared frames, cross-faded) for each temporal model
+    "24": dict(ltx_chunk=25, ltx_overlap=8, dvd_window=81, dvd_overlap=21, depthpro2_window=16,
+               depthpro2_overlap=4, camera_max_frames=150),
+    "16": dict(ltx_chunk=17, ltx_overlap=6, dvd_window=49, dvd_overlap=13, depthpro2_window=12,
+               depthpro2_overlap=3, camera_max_frames=100),
+    "12": dict(ltx_chunk=9, ltx_overlap=4, dvd_window=33, dvd_overlap=9, depthpro2_window=8,
+               depthpro2_overlap=2, camera_max_frames=60),
+    "8": dict(ltx_chunk=9, ltx_overlap=2, dvd_window=21, dvd_overlap=5, depthpro2_window=6,
+              depthpro2_overlap=2, camera_max_frames=40),
+}
+
+
+def apply_gpu_preset(s, key):
+    for k, v in GPU_PRESETS[key].items():
+        setattr(s, k, v)
+    s.gpu_preset = key
+    return s
+
+
+def gpu_preset_of(s):
+    for key, vals in GPU_PRESETS.items():
+        if all(getattr(s, k, None) == v for k, v in vals.items()):
+            return key
+    return ""
