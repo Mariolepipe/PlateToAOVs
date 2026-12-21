@@ -135,7 +135,12 @@ def ask(found):
         print("No ComfyUI found on this PC.")
     print("Enter a number, the path of another ComfyUI folder, or D to download one into vendor\\ComfyUI.")
     while True:
-        a = input("Choice [%s]: " % ("1" if found else "D")).strip().strip('"') or ("1" if found else "D")
+        try:
+            a = input("Choice [%s]: " % ("1" if found else "D")).strip().strip('"')
+        except EOFError:                          # nobody to answer (a script, a farm): the default
+            a = ""
+            print()
+        a = a or ("1" if found else "D")
         if a.lower() == "d":
             return clone()
         if a.isdigit() and 1 <= int(a) <= len(found):
